@@ -47,7 +47,9 @@
   import ProviderIcon from "./ProviderIcon.svelte";
   import WarCastra from "./WarCastra.svelte";
   import WarFront from "./WarFront.svelte";
-  import { setWarOrder, setWarView, war } from "./warView.svelte";
+  import WarDock from "./WarDock.svelte";
+  import { focusTerm } from "./Terminal.svelte";
+  import { closeDock, openDock, setWarOrder, setWarView, war } from "./warView.svelte";
 
   const view = $derived<WarView>(war.view);
 
@@ -108,7 +110,11 @@
   $effect(() => {
     if (!stage) return;
     const el = stage;
-    const ro = new ResizeObserver(() => ((sw = el.clientWidth), (sh = el.clientHeight)));
+    const ro = new ResizeObserver(() => {
+      // The side terminal opened or closed: a table looked around by hand keeps what was in the middle there
+      if (sw && !auto) v.x += (el.clientWidth - sw) / 2;
+      (sw = el.clientWidth), (sh = el.clientHeight);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   });
@@ -248,8 +254,8 @@
   function click(e: MouseEvent) {
     if (arranged) return void (arranged = false);
     const item = (e.target as Element).closest<HTMLElement>("[data-agent], [data-service]");
-    // An agent with a tab goes straight to its terminal
-    if (item?.dataset.agent && agentOf(item.dataset.agent)?.ws) return openAgent(item.dataset.agent);
+    // An agent opens its terminal beside the table; ⌘-click goes to it in its workspace
+    if (item?.dataset.agent) return e.metaKey && agentOf(item.dataset.agent)?.ws ? goToAgent(item.dataset.agent) : openAgent(item.dataset.agent);
     if (item) {
       const key = projectOfItem(item);
       selected = item.dataset.agent || item.dataset.service || "";
@@ -275,7 +281,7 @@
     if (item && e.key === "Enter") return item.dataset.agent ? openAgent(item.dataset.agent) : openService(item.dataset.service!);
     if (item && e.key === " ") return e.preventDefault(), item.click();
     const act =
-      e.key === "Escape" ? () => ((focus = ""), (selected = "")) :
+      e.key === "Escape" ? () => (focus || selected ? ((focus = ""), (selected = "")) : closeDock()) :
       e.key === "=" || e.key === "+" ? () => zoomAt(v.k * 1.25, sw / 2, sh / 2) :
       e.key === "-" ? () => zoomAt(v.k / 1.25, sw / 2, sh / 2) :
       e.key === "0" || e.key === "f" ? () => fit() :
@@ -283,9 +289,17 @@
     if (act) e.preventDefault(), act();
   }
 
-  // An agent opens its terminal on a click (or Enter); a server its page, else the terminal it runs in, on a
-  // double-click (or Enter)
+  // An agent opens its terminal beside the table on a click (or Enter), lit on the table; a server its page, else the
+  // terminal it runs in, on a double-click (or Enter)
   function openAgent(id: string) {
+    const r = agentOf(id);
+    if (!r) return;
+    openDock(id);
+    const el = stage?.querySelector<HTMLElement>(`[data-agent="${CSS.escape(id)}"]`);
+    (selected = id), (focus = el ? projectOfItem(el) : focus);
+    setTimeout(() => focusTerm(id)); // already open there: it doesn't remount (and focus)
+  }
+  function goToAgent(id: string) {
     const r = agentOf(id);
     if (r?.ws) showTab(r.ws, r.id);
   }
@@ -357,6 +371,7 @@
   const servers = $derived(projects.reduce((n, p) => n + p.services.length, 0));
 </script>
 
+<div class="war-shell">
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <section
   class="war slab"
@@ -384,9 +399,9 @@
   <div class="bg"></div>
   {#if projects.length}
     {#if front}
-      <WarFront projects={lanes} layout={front} {info} {v} {focus} {selected} />
+      <WarFront projects={lanes} layout={front} {info} {v} {focus} selected={selected || war.dock} />
     {:else}
-      <WarCastra projects={lanes} {camps} {info} {v} {focus} {selected} lifted={arranging?.moved ? arranging.key : ""} {dropOn} />
+      <WarCastra projects={lanes} {camps} {info} {v} {focus} selected={selected || war.dock} lifted={arranging?.moved ? arranging.key : ""} {dropOn} />
     {/if}
   {:else if shells.polled}
     <div class="empty">
@@ -446,7 +461,7 @@
           <dt>Folder</dt><dd>{base(repo?.root || r.cwd)}</dd>
           {#if repo?.branch}<dt>Branch</dt><dd class="br"><GitBranch size={11} strokeWidth={1.5} />{repo.branch}</dd>{/if}
         </dl>
-        {#if r.ws}<p class="hint">Click to open its terminal</p>{/if}
+        <p class="hint">Click to talk to it here{#if r.ws}{" · ⌘-click to open its workspace"}{/if}</p>
       {:else if hoverService}
         {@const s = hoverService}
         {@const by = s.agent ? agentOf(s.agent) : undefined}
@@ -465,19 +480,29 @@
     </div>
   {/if}
 </section>
+{#if war.dock}<WarDock row={agentOf(war.dock)} />{/if}
+</div>
 
 <style>
   /* The table: a pannable, zoomable world on a tile grid. Ember marks what needs you (as in Fleet), gold what works. */
+  /* The table, and the side terminal beside it when an agent's is open */
+  .war-shell {
+    /* Plane 2: a slab standing in for the panes, as Usage does */
+    grid-column: 2;
+    grid-row: 2;
+    display: flex;
+    gap: var(--gap);
+    min-width: 0;
+    min-height: 0;
+  }
   .war {
+    flex: 1;
     --ember: oklch(0.68 0.18 52);
     --ember-ink: oklch(0.52 0.16 48);
     --ember-wash: oklch(0.7 0.17 50 / 9%);
     --ember-edge: oklch(0.7 0.17 50 / 42%);
     --ok: var(--diff-add-gutter);
     --ease: var(--ease-out-quint);
-    /* Plane 2: a slab standing in for the panes, as Usage does */
-    grid-column: 2;
-    grid-row: 2;
     position: relative;
     min-width: 0;
     min-height: 0;

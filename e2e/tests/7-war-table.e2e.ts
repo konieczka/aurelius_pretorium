@@ -110,16 +110,49 @@ test("a camp dropped on another takes its place", async ({ app, browser, screen 
   await expect.poll(() => order(browser, "castra")).toEqual(["orchard", "harbor", "quarry"]);
 });
 
-test("a click on an agent in another workspace opens its terminal there", async ({ app, browser, screen }) => {
-  await openWarTable(app, browser, screen);
-  await expect(screen.getByRole("tab", /^One/)).toHaveAttribute("aria-selected", "true");
+const ptyOpened = (browser: Browser, id: string) =>
+  browser.evaluate((id) => (window as unknown as { __e2eCalls: { cmd: string; args: { id?: string } }[] }).__e2eCalls.some((c) => c.cmd === "pty_open" && c.args?.id === id), id);
 
+test("a click on an agent opens its terminal beside the table", async ({ app, browser, screen }) => {
+  await openWarTable(app, browser, screen);
   await browser.locator('.war [data-agent="t2"]').tap(); // quarry's, in Two
+  await expect(browser.locator(".war-dock")).toBeVisible();
+  await expect(browser.locator(".war")).toBeVisible(); // the table stays
+  await expect(browser.locator(".war-dock header")).toContainText("Two");
+  await expect(browser.locator(".war-dock header")).toContainText("quarry");
+  await expect(screen.getByRole("tab", /^One/)).toHaveAttribute("aria-selected", "true"); // still in One
+  // Its terminal came up there: its shell was attached to
+  await expect.poll(() => ptyOpened(browser, "t2")).toEqual(true);
+  await expect(browser.locator(".war-dock .term .term-host")).toBeVisible();
+
+  // Another agent takes its place
+  await browser.locator('.war [data-agent="t3"]').tap();
+  await expect(browser.locator(".war-dock header")).toContainText("harbor");
+  await expect.poll(() => ptyOpened(browser, "t3")).toEqual(true);
+
+  await screen.getByRole("button", "Close the side terminal").tap();
+  await expect(browser.locator(".war-dock")).toBeHidden();
+  await expect(browser.locator(".war")).toBeVisible();
+});
+
+test("the side terminal hands a pane's terminal back when it closes", async ({ app, browser, screen }) => {
+  await openWarTable(app, browser, screen);
+  await browser.locator('.war [data-agent="t1"]').tap(); // orchard's, in One: its pane holds it, hidden
+  await expect(browser.locator(".war-dock .term .term-host")).toBeVisible();
+  await browser.locator('.war [data-agent="t3"]').tap();
+  await expect.poll(() => browser.evaluate(() => document.querySelectorAll(".pane .term .term-host").length)).toEqual(1);
+  await screen.getByRole("button", "Close the side terminal").tap();
+  await screen.getByRole("button", "War Table").tap();
+  await expect(browser.locator(".war")).toBeHidden();
+  await expect(browser.locator(".pane .term .term-host")).toBeVisible();
+});
+
+test("from the side terminal, an agent opens in its own workspace", async ({ app, browser, screen }) => {
+  await openWarTable(app, browser, screen);
+  await browser.locator('.war [data-agent="t2"]').tap();
+  await screen.getByRole("button", "Open in its workspace").tap();
   await expect(browser.locator(".war")).toBeHidden();
   await expect(screen.getByRole("tab", /^Two/)).toHaveAttribute("aria-selected", "true");
   await expect(browser.locator(".pane .where")).toContainText("quarry"); // its pane shows the agent's folder
-  // Its terminal came up: a shell was opened for its tab
-  await expect
-    .poll(() => browser.evaluate(() => (window as unknown as { __e2eCalls: { cmd: string; args: { id?: string } }[] }).__e2eCalls.some((c) => c.cmd === "pty_open" && c.args?.id === "t2")))
-    .toEqual(true);
+  await expect(browser.locator(".pane .term .term-host")).toBeVisible();
 });

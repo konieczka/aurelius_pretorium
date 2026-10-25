@@ -33,7 +33,7 @@
   import GalleyIcon from "$lib/GalleyIcon.svelte";
   import Settings from "$lib/Settings.svelte";
   import WarTable from "$lib/WarTable.svelte";
-  import { closeWar, toggleWar, war } from "$lib/warView.svelte";
+  import { closeDock, closeWar, toggleWar, war } from "$lib/warView.svelte";
   import { closeSettings, settings, toggleSettings } from "$lib/settingsView.svelte";
   import {
     app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, openWorkspace, splitFocused, startCreate, toggleFleet, toggleSidebar,
@@ -122,6 +122,7 @@
       k === "w" && agents.open ? closeAgents :
       k === "j" && e.shiftKey ? toggleFleet :
       k === "y" && e.shiftKey ? toggleWar :
+      k === "w" && war.open && war.dock ? closeDock :
       k === "w" && war.open ? closeWar :
       k === "s" && agents.open ? saveAgentFile :
       k === "t" && e.shiftKey ? () => openBrowser() :

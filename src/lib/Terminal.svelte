@@ -46,6 +46,9 @@
   // The shell itself lives in the backend under the tab id and outlives this window too (reload, workspace moved).
   type Entry = { term: Terminal; fit: FitAddon; host: HTMLDivElement; ready: boolean; themeReports: boolean; send: (data: string) => void };
   const entries = new Map<string, Entry>();
+  // Where a terminal is mounted, latest last: the War Table's side terminal borrows one a hidden pane still holds,
+  // and hands it back when it lets go
+  const mounts = new Map<string, HTMLElement[]>();
 
   // Mode 2031 (contour's dark/light reports): agents like Claude Code pick their colours from it, and follow it when the
   // app's theme changes. xterm.js has no support for it, so a running agent kept the colours of the theme it started in.
@@ -150,7 +153,7 @@
     return (await filesIn(tabId, [path]).catch(() => [null]))[0];
   }
 
-  function create(tabId: string, cwd: string, container: HTMLElement): Entry {
+  function create(tabId: string, cwd: string, container: HTMLElement, own?: L.Tab): Entry {
     const host = document.createElement("div");
     host.className = "term-host";
     container.appendChild(host);
@@ -196,7 +199,8 @@
         e.ready = true;
         // A fresh shell for a tab that had an agent running: start it again.
         const tab = L.findTab(app.root, id);
-        const agent = spawned && !pending.has(id) && tab && relaunchCommand(tab.pane.tabs[tab.index]);
+        const t = tab ? tab.pane.tabs[tab.index] : own; // a tab of another workspace, opened beside the War Table
+        const agent = spawned && !pending.has(id) && t && relaunchCommand(t);
         const data = pending.get(id) ?? (agent ? agent + "\r" : "");
         if (data) pending.delete(id), write(data);
       })
@@ -224,17 +228,31 @@
 <script lang="ts">
   import { untrack } from "svelte";
 
-  let { tabId, cwd }: { tabId: string; cwd: string } = $props();
+  // `tab`: its tab, when it isn't in this workspace's layout (to start its agent again in a fresh shell)
+  let { tabId, cwd, tab }: { tabId: string; cwd: string; tab?: L.Tab } = $props();
   let el: HTMLDivElement;
 
   $effect(() => {
     const existing = entries.get(tabId);
     if (existing) el.appendChild(existing.host);
-    const e = existing ?? create(tabId, untrack(() => cwd), el); // cwd follows `cd`: that mustn't re-run this (and grab focus)
+    const e = existing ?? create(tabId, untrack(() => cwd), el, untrack(() => tab)); // cwd follows `cd`: that mustn't re-run this (and grab focus)
+    const at = mounts.get(tabId) ?? [];
+    mounts.set(tabId, [...at, el]);
     e.term.focus();
     const ro = new ResizeObserver(() => el.clientWidth && e.fit.fit());
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      const rest = (mounts.get(tabId) ?? []).filter((m) => m !== el);
+      if (rest.length) mounts.set(tabId, rest);
+      else mounts.delete(tabId);
+      // Back to where it was before it was borrowed
+      const back = rest.at(-1);
+      if (back && e.host.parentElement === el && entries.get(tabId) === e) {
+        back.appendChild(e.host);
+        if (back.clientWidth) e.fit.fit();
+      }
+    };
   });
 </script>
 
