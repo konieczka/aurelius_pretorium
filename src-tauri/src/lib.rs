@@ -16,6 +16,7 @@ mod hooks;
 mod logins;
 pub(crate) mod infra;
 mod mcp;
+mod opencode_theme;
 mod skills;
 mod stats;
 mod status;
@@ -132,6 +133,18 @@ async fn git(cwd: String, args: Vec<String>) -> Res<String> {
     .await
 }
 
+/// Appearance hints for the shell's agents that only read the terminal at startup: COLORFGBG (`fg;bg` palette
+/// indices, which Codex, Grok and OpenCode read before falling back to an OSC 11 query) and GROK_APPEARANCE
+/// (Grok's own override, first in its order). Agents that track the live terminal (Claude, OpenCode's system
+/// theme) instead follow our 2031 reports and OSC 11 answers; these only fix what a fresh shell starts with.
+fn appearance_env(dark: bool) -> [(&'static str, &'static str); 2] {
+    if dark {
+        [("COLORFGBG", "15;0"), ("GROK_APPEARANCE", "dark")]
+    } else {
+        [("COLORFGBG", "0;15"), ("GROK_APPEARANCE", "light")]
+    }
+}
+
 /// Attach `on_data` to the tab's shell, spawning it if it doesn't exist yet. Re-attaching replays recent output first.
 #[tauri::command]
 /// Returns whether it spawned a new shell (false = re-attached to a running one).
@@ -141,6 +154,7 @@ fn pty_open(
     cwd: String,
     cols: u16,
     rows: u16,
+    dark: bool,
     on_data: Channel<InvokeResponseBody>,
 ) -> Res<bool> {
     let mut sessions = ptys.sessions.lock().unwrap();
@@ -176,6 +190,10 @@ fn pty_open(
     cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    // What the app's theme is now: agents that only look at startup read these, and a login shell won't set them.
+    for (k, v) in appearance_env(dark) {
+        cmd.env(k, v);
+    }
     let (var, asks) = hooks::env(&id);
     cmd.env(var, asks);
     let child = pair.slave.spawn_command(cmd).map_err(err)?;
@@ -1315,6 +1333,7 @@ pub fn run() {
         .setup(|app| {
             std::thread::spawn(hooks::install);
             std::thread::spawn(claude_theme::follow);
+            std::thread::spawn(opencode_theme::follow);
             let h = app.handle().clone();
             std::thread::spawn(move || flush_holding(&h));
             let h = app.handle().clone();
@@ -1336,10 +1355,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{flush_output, Output, BATCH};
+    use super::{appearance_env, flush_output, Output, BATCH};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
     use tauri::ipc::{Channel, InvokeResponseBody};
+
+    #[test]
+    fn new_shells_name_the_theme_for_startup_only_agents() {
+        // `fg;bg` palette indices: the background decides, 0-6 and 8 dark, 7 and 9-15 light.
+        assert_eq!(appearance_env(true).as_slice(), [("COLORFGBG", "15;0"), ("GROK_APPEARANCE", "dark")]);
+        assert_eq!(appearance_env(false).as_slice(), [("COLORFGBG", "0;15"), ("GROK_APPEARANCE", "light")]);
+    }
 
     #[test]
     fn output_goes_at_once_after_a_pause_and_in_batches_in_a_burst() {
