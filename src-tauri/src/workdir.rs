@@ -169,6 +169,17 @@ fn children(_pid: u32) -> Vec<u32> {
     Vec::new() // ponytail: macOS only for now; elsewhere the agent's own directory is all there is
 }
 
+/// The processes in process group `pg` (a terminal's foreground job), each with its command line.
+#[cfg(target_os = "macos")]
+pub(crate) fn group(pg: i32) -> Vec<(u32, String)> {
+    let mut buf = vec![0 as libc::pid_t; 256];
+    let size = (buf.len() * std::mem::size_of::<libc::pid_t>()) as i32;
+    let n = unsafe { libc::proc_listpgrppids(pg, buf.as_mut_ptr() as *mut libc::c_void, size) };
+    // Like `proc_listchildpids`: a count (bytes on some older systems: then the zeros past the pids are dropped).
+    buf.truncate((n.max(0) as usize).min(buf.len()));
+    buf.into_iter().filter(|&p| p > 0).map(|p| (p as u32, args_of(p as u32).join(" "))).collect()
+}
+
 /// A process's command line (empty if it's gone, or not ours to read).
 #[cfg(target_os = "macos")]
 fn args_of(pid: u32) -> Vec<String> {
@@ -222,6 +233,18 @@ mod tests {
         agent.wait().unwrap();
         // /tmp isn't a checkout: the agent stays where it last was in one.
         assert_eq!(dirs, [repo.to_string_lossy(), src.to_string_lossy()]);
+    }
+
+    #[test]
+    fn lists_a_process_group_with_command_lines() {
+        use std::os::unix::process::CommandExt;
+        let mut job = std::process::Command::new("/bin/sleep").arg("5").process_group(0).spawn().unwrap();
+        let pg = job.id();
+        let found = group(pg as i32);
+        job.kill().unwrap();
+        job.wait().unwrap();
+        assert_eq!(found, vec![(pg, "/bin/sleep 5".to_string())]);
+        assert!(group(i32::MAX).is_empty(), "no such group");
     }
 
     #[test]

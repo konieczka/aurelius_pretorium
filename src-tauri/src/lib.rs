@@ -353,17 +353,10 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
     }
     let mut agents: HashMap<String, (&'static str, Vec<u32>)> = HashMap::new(); // tab id -> agent, its processes
     if !jobs.is_empty() {
-        let ps = tauri::async_runtime::spawn_blocking(|| std::process::Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,pgid=,args="]).output())
-            .await
-            .map_err(err)?
-            .map_err(err)?;
         // Any process in the job counts: the agent may be a child of a wrapper.
-        for line in String::from_utf8_lossy(&ps.stdout).lines() {
-            let Some((pid, rest)) = line.trim_start().split_once(' ') else { continue };
-            let Some((pg, args)) = rest.trim_start().split_once(' ') else { continue };
-            let (Ok(pid), Some(agent)) = (pid.parse(), agent_in(args)) else { continue };
-            for (id, _) in jobs.iter().filter(|(_, j)| pg.parse() == Ok(*j)) {
-                agents.entry(id.clone()).or_insert((agent, vec![])).1.push(pid);
+        for (id, pid, args) in tauri::async_runtime::spawn_blocking(move || jobs_processes(jobs)).await.map_err(err)?? {
+            if let Some(agent) = agent_in(&args) {
+                agents.entry(id).or_insert((agent, vec![])).1.push(pid);
             }
         }
     }
@@ -427,6 +420,28 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
         let _ = app.emit("agent-cue", c);
     }
     Ok(shells)
+}
+
+/// The processes of each job (tab id, its foreground process group), with their command lines: (tab id, pid, args).
+/// Asked of the kernel for just those groups: this runs every second for every window, and `ps -A` read every
+/// process on the Mac each time.
+#[cfg(target_os = "macos")]
+fn jobs_processes(jobs: Vec<(String, i32)>) -> Res<Vec<(String, u32, String)>> {
+    Ok(jobs.into_iter().flat_map(|(id, pg)| workdir::group(pg).into_iter().map(move |(pid, args)| (id.clone(), pid, args))).collect())
+}
+#[cfg(not(target_os = "macos"))]
+fn jobs_processes(jobs: Vec<(String, i32)>) -> Res<Vec<(String, u32, String)>> {
+    let ps = std::process::Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,pgid=,args="]).output().map_err(err)?;
+    let mut out = Vec::new();
+    for line in String::from_utf8_lossy(&ps.stdout).lines() {
+        let Some((pid, rest)) = line.trim_start().split_once(' ') else { continue };
+        let Some((pg, args)) = rest.trim_start().split_once(' ') else { continue };
+        let Ok(pid) = pid.parse() else { continue };
+        for (id, _) in jobs.iter().filter(|(_, j)| pg.parse() == Ok(*j)) {
+            out.push((id.clone(), pid, args.to_string()));
+        }
+    }
+    Ok(out)
 }
 
 /// Samples where each agent's commands run (see `workdir`), more often than `pty_status` is polled: most commands
