@@ -194,7 +194,8 @@
       else term.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
     };
     const id = tabId;
-    invoke<boolean>("pty_open", { id, cwd, cols: term.cols, rows: term.rows, onData })
+    // `dark` picks Grok's theme: it's the one agent that doesn't take it from the terminal.
+    invoke<boolean>("pty_open", { id, cwd, cols: term.cols, rows: term.rows, dark: theme.dark, onData })
       .then((spawned) => {
         e.ready = true;
         // A fresh shell for a tab that had an agent running: start it again.

@@ -141,6 +141,7 @@ fn pty_open(
     cwd: String,
     cols: u16,
     rows: u16,
+    dark: bool,
     on_data: Channel<InvokeResponseBody>,
 ) -> Res<bool> {
     let mut sessions = ptys.sessions.lock().unwrap();
@@ -176,6 +177,9 @@ fn pty_open(
     cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    if let Some(theme) = agent_config::grok_theme(std::path::Path::new(&cwd), dark) {
+        cmd.env("GROK_THEME", theme);
+    }
     let (var, asks) = hooks::env(&id);
     cmd.env(var, asks);
     let child = pair.slave.spawn_command(cmd).map_err(err)?;
