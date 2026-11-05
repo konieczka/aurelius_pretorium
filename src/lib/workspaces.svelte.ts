@@ -12,6 +12,7 @@ import { closeAgents } from "./agentsView.svelte";
 import { closeSettings } from "./settingsView.svelte";
 import { closeMcp } from "./mcpView.svelte";
 import { closeWar } from "./warView.svelte";
+import { closeForum } from "./forumView.svelte";
 import { draftOf, queueDraft } from "./Editor.svelte";
 import { shells } from "./agents.svelte";
 import { applyWorkspacePalette, cssHex, theme } from "./theme.svelte";
@@ -157,7 +158,7 @@ export async function showTab(id: string, tabId: string) {
 }
 
 function reveal(tabId: string) {
-  closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeWar(); // the panes come back from a full-page view
+  closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeWar(), closeForum(); // the panes come back from a full-page view
 
   if (app.minimized.some((m) => m.tab.id === tabId)) restoreTab(tabId);
   else activateTab(tabId);

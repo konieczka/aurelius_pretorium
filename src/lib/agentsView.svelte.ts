@@ -7,6 +7,7 @@ import { closeSkills } from "./skillsView.svelte";
 import { closeSettings } from "./settingsView.svelte";
 import { closeMcp } from "./mcpView.svelte";
 import { closeWar } from "./warView.svelte";
+import { closeForum } from "./forumView.svelte";
 
 // The Agents view stands in for this window's panes while open, like Usage and Skills (they take turns). Per window,
 // not saved.
@@ -26,7 +27,7 @@ export const agents = $state({
 
 export function toggleAgents() {
   agents.open = !agents.open;
-  if (agents.open) (closeUsage(), closeSkills(), closeSettings(), closeMcp(), closeWar());
+  if (agents.open) (closeUsage(), closeSkills(), closeSettings(), closeMcp(), closeWar(), closeForum());
 }
 export const closeAgents = () => (agents.open = false);
 

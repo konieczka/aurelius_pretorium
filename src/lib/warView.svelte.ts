@@ -3,6 +3,7 @@ import { closeSkills } from "./skillsView.svelte";
 import { closeAgents } from "./agentsView.svelte";
 import { closeSettings } from "./settingsView.svelte";
 import { closeMcp } from "./mcpView.svelte";
+import { closeForum } from "./forumView.svelte";
 import type { WarView } from "./war";
 
 // The War Table stands in for this window's panes while open, taking turns with Usage, Skills, MCP, Agents and
@@ -37,7 +38,7 @@ export const war = $state({ open: false, view: (read(KEY) === "front" ? "front" 
 export function toggleWar() {
   war.open = !war.open;
   if (!war.open) war.dock = "";
-  else (closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeMcp());
+  else (closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeForum());
 }
 export const closeWar = () => ((war.open = false), (war.dock = ""));
 

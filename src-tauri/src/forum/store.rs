@@ -1,0 +1,335 @@
+//! The Forum's records: what git and the terminals can't tell us afterwards. A review's diff, commits and branch state
+//! aren't here: they're read from git each time. Times are ms since the epoch, passed in so tests can pick them.
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+
+type Res<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// One entry per schema version, applied in order; a released entry never changes. `user_version` says how many ran.
+const MIGRATIONS: &[&str] = &["
+    CREATE TABLE tasks (
+        id INTEGER PRIMARY KEY,
+        repo TEXT NOT NULL,          -- the main checkout's path
+        num INTEGER NOT NULL,        -- T-<num>, per repo
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('open', 'done', 'dropped')),
+        branch TEXT,
+        worktree TEXT,
+        merged_sha TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (repo, num)
+    );
+    CREATE TABLE runs (
+        id INTEGER PRIMARY KEY,
+        task_id INTEGER REFERENCES tasks (id),
+        repo TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        worktree TEXT NOT NULL,
+        shell_id TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        executor TEXT NOT NULL DEFAULT 'host',
+        started_at INTEGER NOT NULL,
+        agent_seen_at INTEGER,
+        ended_at INTEGER,
+        end_reason TEXT
+    );
+    CREATE INDEX runs_open ON runs (shell_id) WHERE ended_at IS NULL;
+    CREATE TABLE comments (
+        id INTEGER PRIMARY KEY,
+        repo TEXT NOT NULL,
+        branch TEXT NOT NULL,        -- not a task: a review may have none
+        path TEXT NOT NULL,
+        line INTEGER,                -- on the new side; none = about the whole file
+        line_text TEXT,              -- to find the line again after the branch moves
+        tip_sha TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        sent_at INTEGER,
+        resolved_at INTEGER
+    );
+    CREATE INDEX comments_branch ON comments (repo, branch);
+    CREATE TABLE checks (
+        id INTEGER PRIMARY KEY,
+        repo TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        name TEXT NOT NULL,
+        tip_sha TEXT NOT NULL,
+        status TEXT NOT NULL,
+        exit_code INTEGER,
+        log_path TEXT,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER
+    );
+    CREATE INDEX checks_branch ON checks (repo, branch);
+    -- Commands live here and never in the repo's files: a downloaded repo must not get to run anything through them.
+    CREATE TABLE repo_settings (
+        repo TEXT PRIMARY KEY,
+        setup_cmd TEXT NOT NULL DEFAULT '',
+        checks_json TEXT NOT NULL DEFAULT '[]',
+        merge_strategy TEXT NOT NULL DEFAULT 'merge'
+    );
+"];
+
+/// Bring a connection to the current schema, each step whole or not at all.
+pub fn migrate(conn: &mut Connection) -> Res<()> {
+    let at = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).map_err(err)? as usize;
+    if at > MIGRATIONS.len() {
+        return Err(format!("The Forum's database is from a newer version of the app (schema {at})"));
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(at) {
+        let tx = conn.transaction().map_err(err)?;
+        tx.execute_batch(sql).map_err(err)?;
+        tx.pragma_update(None, "user_version", (i + 1) as i64).map_err(err)?;
+        tx.commit().map_err(err)?;
+    }
+    Ok(())
+}
+
+pub fn open(path: &std::path::Path) -> Res<Connection> {
+    let mut conn = Connection::open(path).map_err(err)?;
+    conn.pragma_update(None, "journal_mode", "WAL").map_err(err)?;
+    conn.pragma_update(None, "foreign_keys", true).map_err(err)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(err)?;
+    migrate(&mut conn)?;
+    Ok(conn)
+}
+
+/// Quitting ends every shell (see `quit`), so a run still open when the app starts was cut off. Returns how many.
+pub fn sweep(conn: &Connection, now: i64) -> Res<usize> {
+    conn.execute("UPDATE runs SET ended_at = ?1, end_reason = 'interrupted' WHERE ended_at IS NULL", [now]).map_err(err)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: i64,
+    pub repo: String,
+    pub num: i64,
+    pub title: String,
+    pub body: String,
+    pub state: String,
+    pub branch: Option<String>,
+    pub worktree: Option<String>,
+    pub merged_sha: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+const TASK: &str = "id, repo, num, title, body, state, branch, worktree, merged_sha, created_at, updated_at";
+
+fn task(r: &Row) -> rusqlite::Result<Task> {
+    Ok(Task {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        num: r.get(2)?,
+        title: r.get(3)?,
+        body: r.get(4)?,
+        state: r.get(5)?,
+        branch: r.get(6)?,
+        worktree: r.get(7)?,
+        merged_sha: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+    })
+}
+
+/// A repo's tasks, newest first.
+pub fn task_list(conn: &Connection, repo: &str) -> Res<Vec<Task>> {
+    let mut q = conn.prepare(&format!("SELECT {TASK} FROM tasks WHERE repo = ?1 ORDER BY num DESC")).map_err(err)?;
+    let rows = q.query_map([repo], task).map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+pub fn task_get(conn: &Connection, id: i64) -> Res<Task> {
+    conn.query_row(&format!("SELECT {TASK} FROM tasks WHERE id = ?1"), [id], task).optional().map_err(err)?.ok_or_else(|| format!("No task {id}"))
+}
+
+fn title_of(title: &str) -> Res<&str> {
+    match title.trim() {
+        "" => Err("A task needs a title".into()),
+        t => Ok(t),
+    }
+}
+
+/// A new open task, numbered after the repo's last one. Tasks are never deleted, so a number is never used twice.
+pub fn task_create(conn: &Connection, repo: &str, title: &str, body: &str, now: i64) -> Res<Task> {
+    let id: i64 = conn
+        .query_row(
+            "INSERT INTO tasks (repo, num, title, body, state, created_at, updated_at)
+             VALUES (?1, (SELECT COALESCE(MAX(num), 0) + 1 FROM tasks WHERE repo = ?1), ?2, ?3, 'open', ?4, ?4)
+             RETURNING id",
+            params![repo, title_of(title)?, body, now],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    task_get(conn, id)
+}
+
+pub fn task_update(conn: &Connection, id: i64, title: &str, body: &str, now: i64) -> Res<Task> {
+    conn.execute("UPDATE tasks SET title = ?2, body = ?3, updated_at = ?4 WHERE id = ?1", params![id, title_of(title)?, body, now]).map_err(err)?;
+    task_get(conn, id)
+}
+
+pub fn task_set_state(conn: &Connection, id: i64, state: &str, now: i64) -> Res<Task> {
+    conn.execute("UPDATE tasks SET state = ?2, updated_at = ?3 WHERE id = ?1", params![id, state, now]).map_err(err)?;
+    task_get(conn, id)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CheckCommand {
+    pub name: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoSettings {
+    pub setup_cmd: String,
+    pub checks: Vec<CheckCommand>,
+    pub merge_strategy: String,
+}
+
+impl Default for RepoSettings {
+    fn default() -> Self {
+        RepoSettings { setup_cmd: String::new(), checks: Vec::new(), merge_strategy: "merge".into() }
+    }
+}
+
+pub fn settings_get(conn: &Connection, repo: &str) -> Res<RepoSettings> {
+    let found: Option<(String, String, String)> = conn
+        .query_row("SELECT setup_cmd, checks_json, merge_strategy FROM repo_settings WHERE repo = ?1", [repo], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()
+        .map_err(err)?;
+    let Some((setup_cmd, checks, merge_strategy)) = found else {
+        return Ok(RepoSettings::default());
+    };
+    Ok(RepoSettings { setup_cmd, checks: serde_json::from_str(&checks).map_err(err)?, merge_strategy })
+}
+
+pub fn settings_set(conn: &Connection, repo: &str, s: &RepoSettings) -> Res<()> {
+    if !matches!(s.merge_strategy.as_str(), "merge" | "squash") {
+        return Err(format!("Unknown merge strategy: {}", s.merge_strategy));
+    }
+    conn.execute(
+        "INSERT INTO repo_settings (repo, setup_cmd, checks_json, merge_strategy) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (repo) DO UPDATE SET setup_cmd = ?2, checks_json = ?3, merge_strategy = ?4",
+        params![repo, s.setup_cmd, serde_json::to_string(&s.checks).map_err(err)?, s.merge_strategy],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Connection {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.pragma_update(None, "foreign_keys", true).unwrap();
+        migrate(&mut c).unwrap();
+        c
+    }
+    fn version(c: &Connection) -> usize {
+        c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap() as usize
+    }
+
+    #[test]
+    fn migrating_reaches_the_latest_schema_and_again_changes_nothing() {
+        let mut c = db();
+        assert_eq!(version(&c), MIGRATIONS.len());
+        task_create(&c, "/r", "Keep me", "", 1).unwrap();
+        migrate(&mut c).unwrap();
+        assert_eq!(task_list(&c, "/r").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_database_from_a_newer_app_is_refused_untouched() {
+        let mut c = db();
+        c.pragma_update(None, "user_version", (MIGRATIONS.len() + 1) as i64).unwrap();
+        assert!(migrate(&mut c).unwrap_err().contains("newer version"));
+        assert_eq!(version(&c), MIGRATIONS.len() + 1);
+    }
+
+    #[test]
+    fn opening_a_file_keeps_its_records_and_uses_wal() {
+        let dir = std::env::temp_dir().join(format!("forum-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("forum.sqlite");
+        task_create(&open(&path).unwrap(), "/r", "Stays", "", 1).unwrap();
+        let again = open(&path).unwrap();
+        assert_eq!(task_list(&again, "/r").unwrap()[0].title, "Stays");
+        let mode: String = again.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+        drop(again);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tasks_number_per_repo_and_list_newest_first() {
+        let c = db();
+        task_create(&c, "/a", "First", "", 1).unwrap();
+        task_create(&c, "/a", "Second", "body", 2).unwrap();
+        let other = task_create(&c, "/b", "Other", "", 3).unwrap();
+        assert_eq!(other.num, 1);
+        let list = task_list(&c, "/a").unwrap();
+        assert_eq!(list.iter().map(|t| (t.num, t.title.as_str())).collect::<Vec<_>>(), [(2, "Second"), (1, "First")]);
+        assert_eq!(list[0].state, "open");
+    }
+
+    #[test]
+    fn a_task_needs_a_title_and_a_known_state() {
+        let c = db();
+        assert!(task_create(&c, "/a", "   ", "", 1).is_err());
+        let t = task_create(&c, "/a", "  Trimmed ", "", 1).unwrap();
+        assert_eq!(t.title, "Trimmed");
+        assert!(task_update(&c, t.id, "", "", 2).is_err());
+        assert!(task_set_state(&c, t.id, "merged", 2).is_err());
+        assert_eq!(task_set_state(&c, t.id, "done", 2).unwrap().state, "done");
+    }
+
+    #[test]
+    fn updating_a_task_changes_its_text_and_time_only() {
+        let c = db();
+        let t = task_create(&c, "/a", "Old", "old", 1).unwrap();
+        let u = task_update(&c, t.id, "New", "new", 5).unwrap();
+        assert_eq!((u.title.as_str(), u.body.as_str(), u.num, u.created_at, u.updated_at), ("New", "new", t.num, 1, 5));
+        assert!(task_update(&c, 999, "x", "", 5).is_err());
+    }
+
+    #[test]
+    fn the_sweep_ends_only_runs_still_open() {
+        let c = db();
+        let run = |shell: &str, ended: Option<i64>| {
+            c.execute(
+                "INSERT INTO runs (repo, branch, worktree, shell_id, agent, started_at, ended_at, end_reason) VALUES ('/r', 'b', '/w', ?1, 'claude', 1, ?2, ?3)",
+                params![shell, ended, ended.map(|_| "gone")],
+            )
+            .unwrap();
+        };
+        run("live", None);
+        run("over", Some(5));
+        assert_eq!(sweep(&c, 9).unwrap(), 1);
+        let ends = |s: &str| c.query_row("SELECT ended_at, end_reason FROM runs WHERE shell_id = ?1", [s], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).unwrap();
+        assert_eq!(ends("live"), (9, "interrupted".to_string()));
+        assert_eq!(ends("over"), (5, "gone".to_string()));
+        assert_eq!(sweep(&c, 10).unwrap(), 0);
+    }
+
+    #[test]
+    fn settings_default_until_set_and_stay_per_repo() {
+        let c = db();
+        assert_eq!(settings_get(&c, "/a").unwrap(), RepoSettings::default());
+        let s = RepoSettings { setup_cmd: "bun install".into(), checks: vec![CheckCommand { name: "test".into(), command: "bun test".into() }], merge_strategy: "squash".into() };
+        settings_set(&c, "/a", &s).unwrap();
+        settings_set(&c, "/a", &s).unwrap(); // over itself
+        assert_eq!(settings_get(&c, "/a").unwrap(), s);
+        assert_eq!(settings_get(&c, "/b").unwrap(), RepoSettings::default());
+        assert!(settings_set(&c, "/a", &RepoSettings { merge_strategy: "rebase".into(), ..s }).is_err());
+    }
+}

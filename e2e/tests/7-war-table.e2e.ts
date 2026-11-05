@@ -156,3 +156,22 @@ test("from the side terminal, an agent opens in its own workspace", async ({ app
   await expect(browser.locator(".pane .where")).toContainText("quarry"); // its pane shows the agent's folder
   await expect(browser.locator(".pane .term .term-host")).toBeVisible();
 });
+
+test("the Forum stands in for the panes, from the top bar, taking turns with the other views", async ({ app, browser, screen }) => {
+  await app.open("/e2e/war");
+  await screen.getByRole("button", "Forum").tap();
+  await expect(browser.locator(".forum")).toBeVisible();
+  await expect(screen.getByRole("button", "Forum")).toHaveAttribute("aria-pressed", "true");
+  await expect(browser.locator("main")).toBeHidden(); // the panes are away
+  await screen.getByRole("button", "Close the Forum").tap();
+  await expect(browser.locator(".forum")).toBeHidden();
+  await expect(browser.locator("main")).toBeVisible();
+
+  await screen.getByRole("button", "Forum").tap();
+  await screen.getByRole("button", "War Table").tap(); // the views take turns, both ways
+  await expect(browser.locator(".forum")).toBeHidden();
+  await expect(browser.locator(".war")).toBeVisible();
+  await screen.getByRole("button", "Forum").tap();
+  await expect(browser.locator(".war")).toBeHidden();
+  await expect(browser.locator(".forum")).toBeVisible();
+});

@@ -35,6 +35,8 @@
   import Settings from "$lib/Settings.svelte";
   import WarTable from "$lib/WarTable.svelte";
   import { closeDock, closeWar, toggleWar, war } from "$lib/warView.svelte";
+  import { closeForum, forum } from "$lib/forumView.svelte";
+  import Forum from "$lib/Forum.svelte";
   import { closeSettings, settings, toggleSettings } from "$lib/settingsView.svelte";
   import {
     app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, openWorkspace, refreshRepo, repoKey, scopeDir, setScope, splitFocused, startCreate, toggleFleet, toggleSidebar,
@@ -137,6 +139,7 @@
       k === "y" && e.shiftKey ? toggleWar :
       k === "w" && war.open && war.dock ? closeDock :
       k === "w" && war.open ? closeWar :
+      k === "w" && forum.open ? closeForum :
       k === "s" && agents.open ? saveAgentFile :
       k === "t" && e.shiftKey ? () => openBrowser() :
       k === "t" ? newTerminal :
@@ -263,8 +266,8 @@
       </div>
     </aside>
     <!-- The Usage, Skills, MCP, Agents, Settings and War Table views stand in for the panes; they stay mounted (terminals keep running) -->
-    <main class:away={usage.open || skills.open || mcp.open || agents.open || settings.open || war.open} onpointerdown={() => (app.treeFocused = false)}><Node bind:node={app.root} /></main>
-    {#if usage.open}<Usage />{:else if skills.open}<Skills />{:else if mcp.open}<Mcp />{:else if agents.open}<AgentSettings />{:else if settings.open}<Settings />{:else if war.open}<WarTable />{/if}
+    <main class:away={usage.open || skills.open || mcp.open || agents.open || settings.open || war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Node bind:node={app.root} /></main>
+    {#if usage.open}<Usage />{:else if skills.open}<Skills />{:else if mcp.open}<Mcp />{:else if agents.open}<AgentSettings />{:else if settings.open}<Settings />{:else if war.open}<WarTable />{:else if forum.open}<Forum />{/if}
     <StatusBar />
   </div>
   <QuickPick />

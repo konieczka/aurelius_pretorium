@@ -5,6 +5,7 @@ import { closeAgents } from "./agentsView.svelte";
 import { closeSettings } from "./settingsView.svelte";
 import { closeMcp } from "./mcpView.svelte";
 import { closeWar } from "./warView.svelte";
+import { closeForum } from "./forumView.svelte";
 
 // The Usage view stands in for this window's panes while open (they stay mounted underneath), taking turns with Skills and Agents. Per window, not saved.
 export const usage = $state({
@@ -21,7 +22,7 @@ export const usage = $state({
 
 export function toggleUsage() {
   usage.open = !usage.open;
-  if (usage.open) (closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeWar());
+  if (usage.open) (closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeWar(), closeForum());
 }
 export const closeUsage = () => (usage.open = false);
 
