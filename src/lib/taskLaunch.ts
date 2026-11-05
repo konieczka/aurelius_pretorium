@@ -5,7 +5,7 @@ import { quote } from "./review";
 import type { Provider } from "./usageStats";
 
 /** Pasted, not typed: a prompt's line breaks would each send it. */
-const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
+export const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
 
 /** What to type in a fresh shell to start `agent` (started by `command`) on a task, and what to type into it after. A
  * setup command runs first, and the agent only if it worked. */

@@ -250,8 +250,9 @@ pub fn run_list(conn: &Connection, repo: &str) -> Res<Vec<Run>> {
     rows.collect::<Result<_, _>>().map_err(err)
 }
 
-pub fn run_open_for_task(conn: &Connection, task: i64) -> Res<Option<Run>> {
-    conn.query_row(&format!("SELECT {RUN} FROM runs WHERE task_id = ?1 AND ended_at IS NULL ORDER BY id DESC LIMIT 1"), [task], run).optional().map_err(err)
+/// The run going on a branch, if any: one at a time, or two agents would edit the same files.
+pub fn run_open_on_branch(conn: &Connection, repo: &str, branch: &str) -> Res<Option<Run>> {
+    conn.query_row(&format!("SELECT {RUN} FROM runs WHERE repo = ?1 AND branch = ?2 AND ended_at IS NULL ORDER BY id DESC LIMIT 1"), [repo, branch], run).optional().map_err(err)
 }
 
 pub fn run_seen(conn: &Connection, id: i64, now: i64) -> Res<()> {
@@ -261,6 +262,87 @@ pub fn run_seen(conn: &Connection, id: i64, now: i64) -> Res<()> {
 /// A run's end. The first one stands: a run can't end twice.
 pub fn run_end(conn: &Connection, id: i64, reason: &str, now: i64) -> Res<()> {
     conn.execute("UPDATE runs SET ended_at = ?2, end_reason = ?3 WHERE id = ?1 AND ended_at IS NULL", params![id, now, reason]).map(|_| ()).map_err(err)
+}
+
+/// What a reviewer said about a branch: about a line (on the new side, with its text, to find it again once the branch
+/// moves) or, without one, the whole file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comment {
+    pub id: i64,
+    pub repo: String,
+    pub branch: String,
+    pub path: String,
+    pub line: Option<i64>,
+    pub line_text: Option<String>,
+    pub tip_sha: String,
+    pub body: String,
+    pub created_at: i64,
+    pub sent_at: Option<i64>,
+    pub resolved_at: Option<i64>,
+}
+
+const COMMENT: &str = "id, repo, branch, path, line, line_text, tip_sha, body, created_at, sent_at, resolved_at";
+
+fn comment(r: &Row) -> rusqlite::Result<Comment> {
+    Ok(Comment {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        branch: r.get(2)?,
+        path: r.get(3)?,
+        line: r.get(4)?,
+        line_text: r.get(5)?,
+        tip_sha: r.get(6)?,
+        body: r.get(7)?,
+        created_at: r.get(8)?,
+        sent_at: r.get(9)?,
+        resolved_at: r.get(10)?,
+    })
+}
+
+pub struct NewComment<'a> {
+    pub repo: &'a str,
+    pub branch: &'a str,
+    pub path: &'a str,
+    pub line: Option<i64>,
+    pub line_text: Option<&'a str>,
+    pub tip_sha: &'a str,
+    pub body: &'a str,
+}
+
+pub fn comment_add(conn: &Connection, c: &NewComment, now: i64) -> Res<Comment> {
+    let body = c.body.trim();
+    if body.is_empty() {
+        return Err("A comment needs some text".into());
+    }
+    conn.query_row(
+        &format!("INSERT INTO comments (repo, branch, path, line, line_text, tip_sha, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING {COMMENT}"),
+        params![c.repo, c.branch, c.path, c.line, c.line_text, c.tip_sha, body, now],
+        comment,
+    )
+    .map_err(err)
+}
+
+/// A branch's comments, oldest first, as a conversation reads.
+pub fn comment_list(conn: &Connection, repo: &str, branch: &str) -> Res<Vec<Comment>> {
+    let mut q = conn.prepare(&format!("SELECT {COMMENT} FROM comments WHERE repo = ?1 AND branch = ?2 ORDER BY id")).map_err(err)?;
+    let rows = q.query_map([repo, branch], comment).map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+pub fn comment_delete(conn: &Connection, id: i64) -> Res<()> {
+    conn.execute("DELETE FROM comments WHERE id = ?1", [id]).map(|_| ()).map_err(err)
+}
+
+pub fn comment_resolve(conn: &Connection, id: i64, now: i64) -> Res<()> {
+    conn.execute("UPDATE comments SET resolved_at = ?2 WHERE id = ?1", [id, now]).map(|_| ()).map_err(err)
+}
+
+pub fn comment_mark_sent(conn: &Connection, ids: &[i64], now: i64) -> Res<()> {
+    for id in ids {
+        conn.execute("UPDATE comments SET sent_at = ?2 WHERE id = ?1", [*id, now]).map_err(err)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -418,15 +500,44 @@ mod tests {
     }
 
     #[test]
-    fn only_a_run_still_going_counts_as_a_tasks_open_run() {
+    fn only_a_run_still_going_counts_as_a_branchs_open_run() {
         let c = db();
-        let t = task_create(&c, "/r", "T", "", 1).unwrap();
-        assert_eq!(run_open_for_task(&c, t.id).unwrap(), None);
-        let new = NewRun { task_id: Some(t.id), repo: "/r", branch: "b", worktree: "/w", shell_id: "s", agent: "claude" };
+        assert_eq!(run_open_on_branch(&c, "/r", "b").unwrap(), None);
+        let new = NewRun { task_id: None, repo: "/r", branch: "b", worktree: "/w", shell_id: "s", agent: "claude" };
         let r = run_insert(&c, &new, 1).unwrap();
-        assert_eq!(run_open_for_task(&c, t.id).unwrap().map(|o| o.id), Some(r.id));
+        assert_eq!(run_open_on_branch(&c, "/r", "b").unwrap().map(|o| o.id), Some(r.id));
+        assert_eq!(run_open_on_branch(&c, "/r", "other").unwrap(), None);
+        assert_eq!(run_open_on_branch(&c, "/elsewhere", "b").unwrap(), None);
         run_end(&c, r.id, "agent_exited", 2).unwrap();
-        assert_eq!(run_open_for_task(&c, t.id).unwrap(), None);
+        assert_eq!(run_open_on_branch(&c, "/r", "b").unwrap(), None);
+    }
+
+    fn a_comment(line: Option<i64>, body: &'static str) -> NewComment<'static> {
+        NewComment { repo: "/r", branch: "b", path: "a.ts", line, line_text: line.map(|_| "x"), tip_sha: "abc", body }
+    }
+
+    #[test]
+    fn comments_stay_with_their_branch_in_order_and_need_text() {
+        let c = db();
+        comment_add(&c, &a_comment(Some(3), " First "), 1).unwrap();
+        comment_add(&c, &a_comment(None, "Second"), 2).unwrap();
+        comment_add(&c, &NewComment { branch: "other", ..a_comment(None, "Elsewhere") }, 3).unwrap();
+        let got = comment_list(&c, "/r", "b").unwrap();
+        assert_eq!(got.iter().map(|x| (x.line, x.body.as_str())).collect::<Vec<_>>(), [(Some(3), "First"), (None, "Second")]);
+        assert_eq!(got[0].line_text.as_deref(), Some("x"));
+        assert!(comment_add(&c, &a_comment(None, "   "), 4).is_err());
+    }
+
+    #[test]
+    fn a_comment_can_be_sent_resolved_and_deleted() {
+        let c = db();
+        let a = comment_add(&c, &a_comment(None, "One"), 1).unwrap();
+        let b = comment_add(&c, &a_comment(None, "Two"), 1).unwrap();
+        comment_mark_sent(&c, &[a.id, b.id], 5).unwrap();
+        comment_resolve(&c, a.id, 6).unwrap();
+        comment_delete(&c, b.id).unwrap();
+        let got = comment_list(&c, "/r", "b").unwrap();
+        assert_eq!(got.iter().map(|x| (x.id, x.sent_at, x.resolved_at)).collect::<Vec<_>>(), [(a.id, Some(5), Some(6))]);
     }
 
     #[test]

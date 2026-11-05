@@ -27,7 +27,9 @@ pub fn now_ms() -> i64 {
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartRun {
-    pub task_id: i64,
+    pub task_id: Option<i64>,
+    pub branch: Option<String>, // with no task: the existing branch to work on
+    pub repo: String,
     pub base: String,
     pub agent: String,
     pub shell_id: String,
@@ -37,7 +39,7 @@ pub struct StartRun {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Started {
-    pub task: store::Task,
+    pub task: Option<store::Task>,
     pub run: store::Run,
     pub prompt_path: String,
 }
@@ -57,33 +59,49 @@ impl Forum {
         self.repos.lock().unwrap().entry(repo.to_string()).or_default().clone()
     }
 
-    /// Give a task its branch and worktree if it has none, and record a run in it. Starting the agent is the caller's: it's
-    /// typed into the shell `shell_id`, which a window spawns when it shows the terminal.
+    /// Give a task its branch and worktree if it has none (or a branch a worktree), and record a run in it. Starting the
+    /// agent is the caller's: it's typed into the shell `shell_id`, which a window spawns when it shows the terminal.
     pub fn start_run(&self, r: StartRun, now: i64) -> Res<Started> {
         // It names a folder here, and it comes from a window
         if r.shell_id.is_empty() || !r.shell_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(format!("Bad shell id: {}", r.shell_id));
         }
-        let repo = self.db(|c| store::task_get(c, r.task_id))?.repo;
+        let repo = match r.task_id {
+            Some(id) => self.db(|c| store::task_get(c, id))?.repo,
+            None => r.repo.clone(),
+        };
         let lock = self.repo_lock(&repo);
         let _one_at_a_time = lock.lock().unwrap();
-        let task = self.db(|c| store::task_get(c, r.task_id))?; // read again: it may have changed while waiting
-        let label = format!("T-{}", task.num);
-        if task.state != "open" {
-            return Err(format!("{label} is {}: reopen it to run it", task.state));
+        // Read under the lock: it may have changed while waiting
+        let task = r.task_id.map(|id| self.db(|c| store::task_get(c, id))).transpose()?;
+        let (branch, path) = match &task {
+            Some(t) if t.state != "open" => return Err(format!("T-{} is {}: reopen it to run it", t.num, t.state)),
+            Some(t) => {
+                let (branch, path) = gitops::names(&repo, t.num, &t.title);
+                (t.branch.clone().unwrap_or(branch), t.worktree.clone().unwrap_or(path))
+            }
+            None => {
+                let branch = r.branch.clone().ok_or("A run needs a task or a branch")?;
+                if branch == r.base {
+                    return Err(format!("{branch} is the branch work merges into: an agent needs a branch of its own"));
+                }
+                if !gitops::branch_exists(&repo, &branch) {
+                    return Err(format!("There's no branch {branch}"));
+                }
+                let path = gitops::worktree_of_branch(&repo, &branch);
+                (branch, path)
+            }
+        };
+        if self.db(|c| store::run_open_on_branch(c, &repo, &branch))?.is_some() {
+            return Err(format!("{branch} already has a run going"));
         }
-        if self.db(|c| store::run_open_for_task(c, task.id))?.is_some() {
-            return Err(format!("{label} already has a run going"));
-        }
-        let (branch, path) = gitops::names(&repo, task.num, &task.title);
-        let branch = task.branch.clone().unwrap_or(branch);
-        let path = task.worktree.clone().unwrap_or(path);
         let worktree = gitops::ensure_worktree(&repo, &branch, &path, &r.base)?;
         let prompt_path = self.write_prompt(&r.shell_id, &r.prompt)?;
-        let run = store::NewRun { task_id: Some(task.id), repo: &repo, branch: &branch, worktree: &worktree, shell_id: &r.shell_id, agent: &r.agent };
+        let new = store::NewRun { task_id: r.task_id, repo: &repo, branch: &branch, worktree: &worktree, shell_id: &r.shell_id, agent: &r.agent };
         let (task, run) = self.db(|c| {
-            let run = store::run_insert(c, &run, now)?;
-            Ok((store::task_set_work(c, task.id, &branch, &worktree, now)?, run))
+            let run = store::run_insert(c, &new, now)?;
+            let task = task.as_ref().map(|t| store::task_set_work(c, t.id, &branch, &worktree, now)).transpose()?;
+            Ok((task, run))
         })?;
         self.tracks.lock().unwrap().insert(r.shell_id, (run.id, RunTrack::new(Instant::now())));
         Ok(Started { task, run, prompt_path: prompt_path.to_string_lossy().into_owned() })
@@ -208,6 +226,49 @@ pub async fn run_list(app: AppHandle, repo: String) -> Res<Vec<store::Run>> {
     with(app, move |f| f.db(|c| store::run_list(c, &repo))).await
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddComment {
+    pub repo: String,
+    pub branch: String,
+    pub path: String,
+    pub line: Option<i64>,
+    pub line_text: Option<String>,
+    pub tip_sha: String,
+    pub body: String,
+}
+
+impl AddComment {
+    pub fn new(&self) -> store::NewComment<'_> {
+        store::NewComment { repo: &self.repo, branch: &self.branch, path: &self.path, line: self.line, line_text: self.line_text.as_deref(), tip_sha: &self.tip_sha, body: &self.body }
+    }
+}
+
+#[tauri::command]
+pub async fn comment_list(app: AppHandle, repo: String, branch: String) -> Res<Vec<store::Comment>> {
+    with(app, move |f| f.db(|c| store::comment_list(c, &repo, &branch))).await
+}
+
+#[tauri::command]
+pub async fn comment_add(app: AppHandle, comment: AddComment) -> Res<store::Comment> {
+    change(app, move |f| f.db(|c| store::comment_add(c, &comment.new(), now_ms()))).await
+}
+
+#[tauri::command]
+pub async fn comment_delete(app: AppHandle, id: i64) -> Res<()> {
+    change(app, move |f| f.db(|c| store::comment_delete(c, id))).await
+}
+
+#[tauri::command]
+pub async fn comment_resolve(app: AppHandle, id: i64) -> Res<()> {
+    change(app, move |f| f.db(|c| store::comment_resolve(c, id, now_ms()))).await
+}
+
+#[tauri::command]
+pub async fn comment_mark_sent(app: AppHandle, ids: Vec<i64>) -> Res<()> {
+    change(app, move |f| f.db(|c| store::comment_mark_sent(c, &ids, now_ms()))).await
+}
+
 #[tauri::command]
 pub async fn repo_settings_get(app: AppHandle, repo: String) -> Res<store::RepoSettings> {
     with(app, move |f| f.db(|c| store::settings_get(c, &repo))).await
@@ -245,7 +306,7 @@ mod tests {
             self.forum.db(|c| store::task_create(c, &self.repo, title, "", 1)).unwrap()
         }
         fn start(&self, id: i64, shell: &str) -> Res<Started> {
-            self.forum.start_run(StartRun { task_id: id, base: "main".into(), agent: "claude".into(), shell_id: shell.into(), prompt: "Do it".into() }, 5)
+            self.forum.start_run(StartRun { task_id: Some(id), branch: None, repo: self.repo.clone(), base: "main".into(), agent: "claude".into(), shell_id: shell.into(), prompt: "Do it".into() }, 5)
         }
     }
     impl Drop for Fixture {
@@ -259,8 +320,9 @@ mod tests {
         let f = Fixture::new("start");
         let t = f.task("Add login");
         let s = f.start(t.id, "shell-1").unwrap();
-        assert_eq!(s.task.branch.as_deref(), Some("agent/T-1-add-login"));
-        assert!(Path::new(s.task.worktree.as_deref().unwrap()).is_dir());
+        let task = s.task.unwrap();
+        assert_eq!(task.branch.as_deref(), Some("agent/T-1-add-login"));
+        assert!(Path::new(task.worktree.as_deref().unwrap()).is_dir());
         assert_eq!(s.run.shell_id, "shell-1");
         assert_eq!(s.run.task_id, Some(t.id));
         assert_eq!(s.run.executor, "host");
@@ -278,7 +340,7 @@ mod tests {
         f.forum.record(&events, 7).unwrap();
         f.forum.record(&[(first.run.id, RunEvent::Ended(RunEnd::AgentExited))], 8).unwrap();
         let second = f.start(t.id, "two").unwrap();
-        assert_eq!(second.task.worktree, first.task.worktree);
+        assert_eq!(second.run.worktree, first.run.worktree);
         assert_eq!(second.run.branch, first.run.branch);
     }
 
@@ -302,6 +364,29 @@ mod tests {
         assert!(f.start(t.id, "one").unwrap_err().contains("dropped"));
         let open = f.task("Open");
         assert!(f.start(open.id, "../../evil").unwrap_err().contains("Bad shell id"));
+    }
+
+    fn on_branch(f: &Fixture, branch: &str, shell: &str) -> Res<Started> {
+        f.forum.start_run(StartRun { task_id: None, branch: Some(branch.into()), repo: f.repo.clone(), base: "main".into(), agent: "claude".into(), shell_id: shell.into(), prompt: "Fix it".into() }, 5)
+    }
+
+    #[test]
+    fn a_branch_with_no_task_can_get_a_run_in_a_worktree_of_its_own() {
+        let f = Fixture::new("branch");
+        assert!(Command::new("git").args(["branch", "fix/thing"]).current_dir(&f.repo).status().unwrap().success());
+        let s = on_branch(&f, "fix/thing", "one").unwrap();
+        assert_eq!(s.task, None);
+        assert_eq!(s.run.task_id, None);
+        assert_eq!(s.run.worktree, format!("{}-fix-thing", f.repo));
+        assert!(Path::new(&s.run.worktree).is_dir());
+        assert!(on_branch(&f, "fix/thing", "two").unwrap_err().contains("already has a run going"));
+    }
+
+    #[test]
+    fn an_agent_isnt_started_on_main_or_on_a_branch_that_isnt_there() {
+        let f = Fixture::new("nobranch");
+        assert!(on_branch(&f, "main", "one").unwrap_err().contains("branch of its own"));
+        assert!(on_branch(&f, "nope", "two").unwrap_err().contains("no branch nope"));
     }
 
     #[test]

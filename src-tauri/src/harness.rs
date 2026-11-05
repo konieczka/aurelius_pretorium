@@ -150,11 +150,25 @@ async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
         "run_list" => json(the_forum().db(|c| store::run_list(c, &s("repo")))),
         "run_start" => {
             let req: forum::StartRun = arg(&a, "req")?;
-            let repo = the_forum().db(|c| store::task_get(c, req.task_id))?.repo;
+            let repo = match req.task_id {
+                Some(id) => the_forum().db(|c| store::task_get(c, id))?.repo,
+                None => req.repo.clone(),
+            };
             if !in_fixtures(&repo) {
                 return Err(format!("The e2e harness doesn't start runs in {repo}"));
             }
             json(the_forum().start_run(req, forum::now_ms()))
+        }
+        "comment_list" => json(the_forum().db(|c| store::comment_list(c, &s("repo"), &s("branch")))),
+        "comment_add" => {
+            let comment: forum::AddComment = arg(&a, "comment")?;
+            json(the_forum().db(|c| store::comment_add(c, &comment.new(), forum::now_ms())))
+        }
+        "comment_delete" => json(the_forum().db(|c| store::comment_delete(c, n("id")))),
+        "comment_resolve" => json(the_forum().db(|c| store::comment_resolve(c, n("id"), forum::now_ms()))),
+        "comment_mark_sent" => {
+            let ids: Vec<i64> = arg(&a, "ids")?;
+            json(the_forum().db(|c| store::comment_mark_sent(c, &ids, forum::now_ms())))
         }
         "repo_settings_get" => json(the_forum().db(|c| store::settings_get(c, &s("repo")))),
         "repo_settings_set" => {

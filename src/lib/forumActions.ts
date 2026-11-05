@@ -1,41 +1,62 @@
-// What the Forum's buttons do beyond asking the backend: starting an agent on a task, in a terminal of its own.
+// What the Forum's buttons do beyond asking the backend: starting an agent in a terminal of its own, and telling a running
+// one what a review found.
 import { invoke } from "@tauri-apps/api/core";
 import { message } from "@tauri-apps/plugin-dialog";
 import { agentProvider, typeIntoAgent } from "./agents.svelte";
-import { taskPrompt, type RepoSettings, type Run, type Task } from "./forum";
+import { feedbackText, taskPrompt, type Comment, type RepoSettings, type Run, type Task } from "./forum";
 import * as L from "./layout";
 import { pick } from "./QuickPick.svelte";
 import { queueInput } from "./Terminal.svelte";
-import { taskLaunch } from "./taskLaunch";
+import { paste, taskLaunch } from "./taskLaunch";
 import { PROVIDERS, providerName, type Provider } from "./usageStats";
 import { openRunDock } from "./forumView.svelte";
 
 type Launcher = { agent: Provider; command: string | null };
-type Started = { task: Task; run: Run; promptPath: string };
+type Started = { run: Run; promptPath: string };
 
 const commandOf = (p: Provider) => Object.keys(agentProvider).find((c) => agentProvider[c] === p)!;
 export const fail = (e: unknown) => message(String(e), { kind: "error" });
 
-/** Pick an agent and start it on `task`: its worktree is made if it has none, and its terminal opens beside the page. The
- * shell starts when that terminal mounts, and types the command then. */
-export async function runTask(task: Task, main: string | null, onstarted: () => void) {
+/** What a run is for: a task, or a branch with no task. */
+type Target = { taskId: number; repo: string } | { branch: string; repo: string };
+
+/** Pick an agent and start it on `target`, told `prompt`: a worktree is made if there's none, and its terminal opens beside
+ * the page. The shell starts when that terminal mounts, and types the command then. Returns whether it started. */
+async function startAgent(target: Target, base: string | null, prompt: string, label: string, onstarted: () => void) {
+  if (!base) return void (await message("This repository has no main branch to start from.")), false;
+  const launchers = await invoke<Launcher[]>("agent_launchers");
+  const installed = PROVIDERS.flatMap((p) => launchers.filter((l) => l.agent === p && l.command));
+  if (!installed.length) return void (await message("No coding agent is installed.")), false;
+  const chosen = await pick(`Start which agent on ${label}?`, installed.map((l) => ({ label: providerName[l.agent], detail: l.command!, value: l.agent })));
+  const launcher = installed.find((l) => l.agent === chosen);
+  if (!launcher) return false;
+  const { setupCmd } = await invoke<RepoSettings>("repo_settings_get", { repo: target.repo });
+  const shellId = L.uid();
+  const agent = commandOf(launcher.agent);
+  const { promptPath, run } = await invoke<Started>("run_start", { req: { ...target, base, agent, shellId, prompt } });
+  const { command, steps } = taskLaunch(launcher.agent, launcher.command!, prompt, promptPath, setupCmd);
+  queueInput(shellId, command + "\r");
+  typeIntoAgent(shellId, agent, steps);
+  openRunDock(run, label);
+  onstarted();
+  return true;
+}
+
+export const runTask = (task: Task, main: string | null, onstarted: () => void) =>
+  startAgent({ taskId: task.id, repo: task.repo }, main, taskPrompt(task), task.title, onstarted).catch(fail);
+
+/** Tell the agent on this branch what the review found: pasted in when it's next ready, if one is running, else a new one
+ * is started on it, told the task as well. The comments then count as sent. */
+export async function sendFeedback(o: { repo: string; main: string | null; branch: string; task: Task | null; live: Run | null; comments: Comment[]; onchange: () => void }) {
   try {
-    if (!main) return void (await message("This repository has no main branch to start a task from."));
-    const launchers = await invoke<Launcher[]>("agent_launchers");
-    const installed = PROVIDERS.flatMap((p) => launchers.filter((l) => l.agent === p && l.command));
-    if (!installed.length) return void (await message("No coding agent is installed."));
-    const chosen = await pick(`Run T-${task.num} with which agent?`, installed.map((l) => ({ label: providerName[l.agent], detail: l.command!, value: l.agent })));
-    const launcher = installed.find((l) => l.agent === chosen);
-    if (!launcher) return;
-    const { setupCmd } = await invoke<RepoSettings>("repo_settings_get", { repo: task.repo });
-    const shellId = L.uid();
-    const prompt = taskPrompt(task);
-    const { promptPath, run } = await invoke<Started>("run_start", { req: { taskId: task.id, base: main, agent: commandOf(launcher.agent), shellId, prompt } });
-    const { command, steps } = taskLaunch(launcher.agent, launcher.command!, prompt, promptPath, setupCmd);
-    queueInput(shellId, command + "\r");
-    typeIntoAgent(shellId, commandOf(launcher.agent), steps);
-    openRunDock(run, task.title);
-    onstarted();
+    const text = feedbackText(o.comments);
+    let sent = true;
+    if (o.live) typeIntoAgent(o.live.shellId, o.live.agent, [{ when: "ready", keys: [paste(text), "\r"] }]);
+    else if (o.task) sent = await startAgent({ taskId: o.task.id, repo: o.repo }, o.main, `${taskPrompt(o.task)}\n\n${text}`, o.task.title, o.onchange);
+    else sent = await startAgent({ branch: o.branch, repo: o.repo }, o.main, `You're working on the branch ${o.branch}, in a worktree of its own. Commit your work here as you go. Don't merge or push it.\n\n${text}`, o.branch, o.onchange);
+    if (!sent) return;
+    await invoke("comment_mark_sent", { ids: o.comments.map((c) => c.id) });
+    o.onchange();
   } catch (e) {
     await fail(e);
   }

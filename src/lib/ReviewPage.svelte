@@ -1,25 +1,40 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { ArrowLeft, FolderGit2, GitBranch } from "@lucide/svelte";
+  import { listen } from "@tauri-apps/api/event";
+  import type { EditorView } from "@codemirror/view";
+  import { ArrowLeft, FolderGit2, GitBranch, MessageSquarePlus, Send, SquareTerminal } from "@lucide/svelte";
   import Diff from "./Diff.svelte";
+  import { commentExtension, setInline, type InlineComment } from "./diffComments";
   import { fmtSpan } from "./fleet";
-  import type { Commit } from "./forum";
+  import { reanchor, unsentComments, type Comment, type Commit, type Run, type Task } from "./forum";
+  import { fail, sendFeedback } from "./forumActions";
   import { commitsOf } from "./forumGit";
-  import { closeReview } from "./forumView.svelte";
+  import { closeReview, openRunDock } from "./forumView.svelte";
   import { branchChanges } from "./gitBranch";
   import type { BranchChanges } from "./gitOps";
   import { parseStatus, type GitFile } from "./gitStatus";
+  import { prompt } from "./QuickPick.svelte";
 
-  // A branch's work, like a pull request's page: what it changed since it split off main, and what's still uncommitted
-  // in its worktree. Read when its tip or uncommitted files change (the Forum looks), not on a timer of its own.
-  let { at, main, branch, tip, worktree, dirty }: { at: string; main: string | null; branch: string; tip: string; worktree: string | null; dirty: number } = $props();
+  // A branch's work, like a pull request's page: what it changed since it split off main, what's still uncommitted in its
+  // worktree, and what the reviewer said about it. Read when its tip or uncommitted files change (the Forum looks), not on a
+  // timer of its own.
+  let { at, main, branch, tip, worktree, dirty, task, runs, onchange }: { at: string; main: string | null; branch: string; tip: string; worktree: string | null; dirty: number; task: Task | null; runs: Run[]; onchange: () => void } = $props();
 
-  type Pick = { from: "branch"; path: string; orig?: string } | { from: "worktree"; file: GitFile };
+  type Picked = { from: "branch"; path: string; orig?: string } | { from: "worktree"; file: GitFile };
   let changes = $state<BranchChanges | null | undefined>(undefined); // undefined: still reading
   let commits = $state<Commit[]>([]);
   let uncommitted = $state<GitFile[]>([]);
-  let tab = $state<"files" | "commits">("files");
-  let picked = $state<Pick | null>(null);
+  let comments = $state<Comment[]>([]);
+  let tab = $state<"conversation" | "commits" | "files">("files");
+  let picked = $state<Picked | null>(null);
+  let draft = $state<{ path: string; line: number; text: string } | null>(null); // `text`: the line's
+  let draftBody = ""; // what's typed so far: not state, so typing doesn't go through the diff
+  let view = $state<EditorView | undefined>(undefined);
+
+  const live = $derived(runs.find((r) => r.branch === branch && !r.endedAt) ?? null);
+  const open = $derived(comments.filter((c) => !c.resolvedAt));
+  const unsent = $derived(unsentComments(comments));
+  const pickedPath = $derived(picked ? (picked.from === "branch" ? picked.path : picked.file.path) : "");
 
   $effect(() => {
     const [a, b, m] = [at, branch, main];
@@ -45,12 +60,68 @@
     return () => (dead = true);
   });
 
+  const loadComments = () => invoke<Comment[]>("comment_list", { repo: at, branch }).then((c) => (comments = c)).catch(fail);
+  $effect(() => {
+    void at, branch;
+    loadComments();
+    const off = listen("tasks-changed", () => loadComments());
+    return () => void off.then((f) => f?.());
+  });
+
+  async function saveComment(path: string, line: number | null, lineText: string | null, body: string) {
+    await invoke("comment_add", { comment: { repo: at, branch, path, line, lineText, tipSha: changes?.tip ?? tip, body } }).catch(fail);
+    draft = null;
+    await loadComments();
+  }
+  async function resolve(c: Comment) {
+    await invoke("comment_resolve", { id: c.id }).catch(fail);
+    await loadComments();
+  }
+  async function remove(c: Comment) {
+    await invoke("comment_delete", { id: c.id }).catch(fail);
+    await loadComments();
+  }
+  async function commentOnFile() {
+    const path = pickedPath;
+    const body = path && (await prompt(`Comment on ${path}`));
+    if (body) await saveComment(path, null, null, body);
+  }
+  async function send() {
+    await sendFeedback({ repo: at, main, branch, task, live, comments: unsent, onchange });
+    await loadComments();
+  }
+
+  // ---- comments in the diff on screen: dispatched, so the diff isn't rebuilt ----
+  function startDraft(line: number, text: string) {
+    draftBody = "";
+    draft = { path: pickedPath, line, text };
+  }
+  const extensions = [commentExtension(startDraft)];
+
+  $effect(() => {
+    const v = view;
+    if (!v) return;
+    const doc = v.state.doc.toString().split("\n");
+    const here: InlineComment[] = [];
+    for (const c of open) {
+      if (c.path !== pickedPath) continue;
+      const line = reanchor(doc, c);
+      if (line) here.push({ key: `c${c.id}`, kind: "saved", line, body: c.body, sent: !!c.sentAt, onResolve: () => resolve(c), onDelete: () => remove(c) });
+    }
+    const d = draft;
+    if (d?.path === pickedPath) here.push({ key: "draft", kind: "draft", line: d.line, text: () => draftBody, onInput: (t) => (draftBody = t), onSave: () => void (draftBody.trim() && saveComment(d.path, d.line, d.text, draftBody)), onCancel: () => (draft = null) });
+    v.dispatch({ effects: setInline.of(here) });
+  });
+
+  /** Where a comment stands now, for the Conversation list. */
+  const placeOf = (c: Comment) => (c.line === null ? c.path : `${c.path}:${c.line}`);
+
   const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);
   const dirOf = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf("/")));
   const isBranchPick = (path: string) => picked?.from === "branch" && picked.path === path;
   const isWorktreePick = (path: string) => picked?.from === "worktree" && picked.file.path === path;
   const letterOf = (f: GitFile) => (f.kind === "untracked" ? "U" : f.kind === "conflict" ? "C" : f.y !== "." ? f.y : f.x);
-  const pickKey = $derived(picked ? `${picked.from}\0${picked.from === "branch" ? picked.path : picked.file.path}\0${changes?.tip ?? ""}` : "");
+  const pickKey = $derived(picked ? `${picked.from}\0${pickedPath}\0${changes?.tip ?? ""}` : "");
 </script>
 
 <div class="review">
@@ -59,12 +130,43 @@
     <h2><GitBranch size={14} strokeWidth={1.5} />{branch}</h2>
     {#if main}<span class="muted">into {main}</span>{/if}
     {#if worktree}<span class="muted at" title={worktree}><FolderGit2 size={12} strokeWidth={1.5} />{base(worktree)}</span>{/if}
+    <span class="spacer"></span>
+    {#if live}<button type="button" class="btn" onclick={() => openRunDock(live, task?.title ?? branch)}><SquareTerminal size={13} strokeWidth={1.5} />Terminal</button>{/if}
+    {#if unsent.length}
+      <button type="button" class="btn primary" onclick={send}><Send size={13} strokeWidth={1.5} />{live ? "Send to agent" : "Start agent with comments"} ({unsent.length})</button>
+    {/if}
   </div>
   <div class="tabs" role="tablist">
-    <button type="button" role="tab" aria-selected={tab === "files"} class:on={tab === "files"} onclick={() => (tab = "files")}>Files changed{#if changes || uncommitted.length}<span class="count">{(changes?.files.length ?? 0) + uncommitted.length}</span>{/if}</button>
+    <button type="button" role="tab" aria-selected={tab === "conversation"} class:on={tab === "conversation"} onclick={() => (tab = "conversation")}>Conversation{#if open.length}<span class="count">{open.length}</span>{/if}</button>
     <button type="button" role="tab" aria-selected={tab === "commits"} class:on={tab === "commits"} onclick={() => (tab = "commits")}>Commits{#if commits.length}<span class="count">{commits.length}</span>{/if}</button>
+    <button type="button" role="tab" aria-selected={tab === "files"} class:on={tab === "files"} onclick={() => (tab = "files")}>Files changed{#if changes || uncommitted.length}<span class="count">{(changes?.files.length ?? 0) + uncommitted.length}</span>{/if}</button>
   </div>
-  {#if tab === "commits"}
+  {#if tab === "conversation"}
+    <div class="conversation">
+      {#if task}
+        <section class="description">
+          <b>T-{task.num} {task.title}</b>
+          {#if task.body.trim()}<p>{task.body}</p>{/if}
+        </section>
+      {/if}
+      {#if !open.length}
+        <p class="empty">No comments. Add one from a line of a file, in Files changed.</p>
+      {:else}
+        <ul class="comments">
+          {#each open as c (c.id)}
+            <li>
+              <span class="muted"><code>{placeOf(c)}</code> · {c.sentAt ? "sent to agent" : "not sent yet"}</span>
+              <p>{c.body}</p>
+              <span class="row-acts">
+                <button type="button" class="btn" onclick={() => resolve(c)}>Resolve</button>
+                <button type="button" class="btn" onclick={() => remove(c)}>Delete</button>
+              </span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {:else if tab === "commits"}
     {#if !commits.length}
       <p class="empty">No commits of its own yet.</p>
     {:else}
@@ -97,13 +199,16 @@
             </button>
           {/each}
         {/if}
+        {#if pickedPath}
+          <button type="button" class="btn file-comment" onclick={commentOnFile}><MessageSquarePlus size={13} strokeWidth={1.5} />Comment on this file</button>
+        {/if}
       </nav>
       <div class="diff-host">
         {#key pickKey}
           {#if picked?.from === "branch" && changes}
-            <Diff path="{at}/{picked.path}" staged={false} orig={picked.orig} ref={changes.tip} base={changes.mb} root={at} />
+            <Diff path="{at}/{picked.path}" staged={false} orig={picked.orig} ref={changes.tip} base={changes.mb} root={at} {extensions} onView={(v) => (view = v)} />
           {:else if picked?.from === "worktree" && worktree}
-            <Diff path="{worktree}/{picked.file.path}" staged={picked.file.y === "." && picked.file.x !== "."} orig={picked.file.orig} />
+            <Diff path="{worktree}/{picked.file.path}" staged={picked.file.y === "." && picked.file.x !== "."} orig={picked.file.orig} {extensions} onView={(v) => (view = v)} />
           {:else}
             <p class="empty">Pick a file to see its changes.</p>
           {/if}
@@ -126,12 +231,15 @@
     gap: 10px;
     margin-bottom: 6px;
   }
+  .spacer {
+    flex: 1;
+  }
   h2 {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     margin: 0;
-    font-family: var(--font-mono, monospace);
+    font-family: var(--font-mono);
     font-size: 14px;
     font-weight: 600;
   }
@@ -143,6 +251,28 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+  }
+  .btn {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .btn:hover {
+    background: var(--muted);
+  }
+  .btn.primary {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: var(--primary-foreground);
   }
   .tabs {
     display: flex;
@@ -173,6 +303,41 @@
     background: var(--muted);
     font-size: 11px;
     font-weight: 400;
+  }
+  .conversation {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
+  .description {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 13px;
+  }
+  .description p {
+    margin: 6px 0 0;
+    white-space: pre-wrap;
+  }
+  .comments {
+    margin: 12px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .comments li {
+    padding: 10px 4px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .comments p {
+    margin: 6px 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .row-acts {
+    display: flex;
+    gap: 6px;
   }
   .files {
     display: flex;
@@ -211,7 +376,10 @@
     background: var(--muted);
   }
   .file.on {
-    background: var(--accent, var(--muted));
+    background: var(--accent);
+  }
+  .file-comment {
+    margin: 10px 6px 0;
   }
   .name {
     flex: none;

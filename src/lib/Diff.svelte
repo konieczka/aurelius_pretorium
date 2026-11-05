@@ -1,7 +1,7 @@
 <script module lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { EditorView, drawSelection, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
-  import { EditorState } from "@codemirror/state";
+  import { EditorState, type Extension } from "@codemirror/state";
   import { getChunks, unifiedMergeView } from "@codemirror/merge";
   import { aurelius, languageFor } from "./Editor.svelte";
   import { app } from "./state.svelte";
@@ -33,7 +33,8 @@
 
 <script lang="ts">
   import { ChevronDown, ChevronUp } from "@lucide/svelte";
-  let { path, staged, orig, ref, base, root }: { path: string; staged: boolean; orig?: string; ref?: string; base?: string; root?: string } = $props();
+  // `extensions`, `onView`: for what a page adds to its diff (the Forum's comments): the editor, each time it's built
+  let { path, staged, orig, ref, base, root, extensions = [], onView }: { path: string; staged: boolean; orig?: string; ref?: string; base?: string; root?: string; extensions?: Extension[]; onView?: (view: EditorView | undefined) => void } = $props();
   const snapshot = $derived(!!ref && base === ref); // a file at a branch's tip, shown read-only: nothing to compare
   let el: HTMLDivElement;
   let note = $state("");
@@ -79,9 +80,11 @@
             diffTheme,
             lang ?? [],
             unifiedMergeView({ original: a, mergeControls: false, gutter: true, highlightChanges: true, syntaxHighlightDeletions: true }),
+            extensions,
           ],
         }),
       });
+      onView?.(view);
       total = getChunks(view.state)?.chunks.length ?? 0;
       if (scroll < 0) at = go(view, 1, -1);
       else (view.scrollDOM.scrollTop = scroll), (at = Math.min(at, total));
@@ -89,6 +92,7 @@
     return () => {
       dead = true;
       if (view) scroll = view.scrollDOM.scrollTop;
+      if (view) onView?.(undefined);
       view?.destroy();
       view = undefined;
     };

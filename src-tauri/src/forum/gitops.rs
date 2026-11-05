@@ -29,6 +29,12 @@ pub fn names(repo: &str, num: i64, title: &str) -> (String, String) {
     (format!("agent/{name}"), format!("{repo}-agent-{name}"))
 }
 
+/// Where a branch with no task would get a worktree: the Git panel's rule again.
+pub fn worktree_of_branch(repo: &str, branch: &str) -> String {
+    let name: String = branch.chars().map(|c| if c.is_alphanumeric() || "_.-".contains(c) { c } else { '-' }).collect();
+    format!("{repo}-{name}")
+}
+
 /// `git worktree list --porcelain`: (path, branch) of those on a branch.
 fn worktrees(repo: &str) -> Res<Vec<(String, String)>> {
     let out = git_sync(repo, &strs(&["worktree", "list", "--porcelain"]))?;
@@ -46,7 +52,7 @@ fn strs(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }
 
-fn branch_exists(repo: &str, branch: &str) -> bool {
+pub fn branch_exists(repo: &str, branch: &str) -> bool {
     git_sync(repo, &strs(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])).is_ok()
 }
 
@@ -132,6 +138,11 @@ mod tests {
     #[test]
     fn names_follow_the_git_panels_rule() {
         assert_eq!(names("/dev/app", 7, "Fix it"), ("agent/T-7-fix-it".to_string(), "/dev/app-agent-T-7-fix-it".to_string()));
+    }
+
+    #[test]
+    fn a_branchs_worktree_is_named_beside_the_main_checkout() {
+        assert_eq!(worktree_of_branch("/dev/app", "fix/the bug"), "/dev/app-fix-the-bug");
     }
 
     #[test]

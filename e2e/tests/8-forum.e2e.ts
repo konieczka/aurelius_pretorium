@@ -159,3 +159,65 @@ test("a task can be dropped and brought back", async ({ app, browser, screen }) 
   await row(".icon-btn").tap();
   await expect(row("[data-status]")).toHaveText("Draft");
 });
+
+const lastTyped = async (browser: Browser, text: string) => expect.poll(() => typed(browser)).toContain(text);
+
+/** Click the "+" of the fixture file's one line (the last row is the empty one after its newline). The gutter goes by where the
+ * pointer is, so it's a real click at its position. */
+async function clickPlus(browser: Browser) {
+  const at = await browser.evaluate(() => {
+    const r = [...document.querySelectorAll(".diff-host .cm-comment-gutter .cm-gutterElement")].at(-2)!.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await browser.mouse.move(at.x, at.y);
+  await browser.mouse.down();
+  await browser.mouse.up();
+}
+
+test("a comment on a line stays, and goes to the agent on its branch", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  await browser.locator(".tabs [role=tab]").filter({ hasText: "Branches" }).tap();
+  await screen.getByRole("button", "Review loose-idea").tap();
+  await expect(browser.locator(".diff-host .cm-content")).toContainText("maybe");
+
+  // The "+" beside a line opens a box under it
+  await clickPlus(browser);
+  await screen.getByLabel("Comment").fill("Be more certain");
+  await screen.getByRole("button", "Save comment").tap();
+  await expect(browser.locator(".cm-inline-comment.saved")).toContainText("Be more certain");
+  await expect(browser.locator(".cm-inline-comment.saved")).toContainText("Not sent yet");
+
+  // It's kept: it comes back with the page
+  await openForum(app, browser, screen);
+  await browser.locator(".tabs [role=tab]").filter({ hasText: "Branches" }).tap();
+  await screen.getByRole("button", "Review loose-idea").tap();
+  await expect(browser.locator(".cm-inline-comment.saved")).toContainText("Be more certain");
+  await browser.locator(".tabs [role=tab]").filter({ hasText: "Conversation" }).tap();
+  await expect(browser.locator(".comments")).toContainText("idea.txt:1");
+  await expect(browser.locator(".comments")).toContainText("Be more certain");
+
+  // No agent is on it: sending starts one, in a worktree for the branch, told what was said
+  await browser.locator(".review .title button").filter({ hasText: "Start agent with comments" }).tap();
+  await browser.locator(".box [role=option]").filter({ hasText: "Claude" }).tap();
+  await expect(browser.locator(".war-dock")).toBeVisible();
+  await lastTyped(browser, `claude "$(cat '`);
+  const shell = (await shellOpened(browser))!;
+  expect(shell.cwd).toMatch(/harbor-loose-idea$/);
+  await expect(browser.locator(".comments")).toContainText("sent to agent");
+  await expect(browser.locator(".review .title button").filter({ hasText: "Start agent with comments" })).toHaveCount(0);
+
+  // With that agent at work, the next comment waits until it's ready, then goes in as a paste
+  await setShell(browser, shell.id, shell.cwd, { busy: true, quiet: 0 });
+  await browser.locator(".tabs [role=tab]").filter({ hasText: "Files changed" }).tap();
+  await expect(browser.locator(".diff-host .cm-content")).toContainText("maybe");
+  await clickPlus(browser);
+  await screen.getByLabel("Comment").fill("And add a test");
+  await screen.getByRole("button", "Save comment").tap();
+  await browser.locator(".review .title button").filter({ hasText: "Send to agent" }).tap();
+  await new Promise((r) => setTimeout(r, 1500));
+  expect(await typed(browser)).not.toContain("And add a test");
+  await setShell(browser, shell.id, shell.cwd, { busy: false, quiet: 5000 });
+  await lastTyped(browser, "\x1b[200~Review comments on your work.");
+  await lastTyped(browser, "And add a test");
+  await lastTyped(browser, "\x1b[201~");
+});

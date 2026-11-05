@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dirtyCount, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, taskPrompt, taskStatus, type Head, type Run, type Task } from "./forum";
+import { dirtyCount, feedbackText, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Comment, type Head, type Run, type Task } from "./forum";
 
 test("a project is a repo's main checkout, however many of its worktrees are open", () => {
   const repos = {
@@ -111,4 +111,29 @@ test("an agent is told its task and to commit but not merge, whatever the title 
   expect(p).toContain("Commit your work");
   expect(p).toContain("Don't merge");
   expect(taskPrompt({ num: 3, title: "T", body: " " })).not.toContain("\n\n\n");
+});
+
+test("a comment follows its line when the branch moves, to the nearest with that text", () => {
+  const at = (line: number | null, lineText: string | null) => ({ line, lineText });
+  expect(reanchor(["a", "b", "c"], at(2, "b"))).toBe(2); // still there
+  expect(reanchor(["new", "a", "b", "c"], at(2, "b"))).toBe(3); // pushed down
+  expect(reanchor(["b", "x", "x", "x", "b", "c"], at(4, "b"))).toBe(5); // the nearer of two
+  expect(reanchor(["a", "c"], at(2, "b"))).toBeNull(); // gone
+  expect(reanchor(["a"], at(9, "a"))).toBe(1); // past the end, the file got shorter
+  expect(reanchor(["a"], at(null, null))).toBeNull(); // about the whole file
+});
+
+test("an agent is told where each comment is, quoting the line in case numbers moved", () => {
+  const text = feedbackText([
+    { path: "src/a.ts", line: 3, lineText: "  const x = 1;  ", body: "Rename x" },
+    { path: "b.md", line: null, lineText: null, body: "Line one\nline two" },
+  ]);
+  expect(text).toContain("- src/a.ts:3 (`const x = 1;`)\n  Rename x");
+  expect(text).toContain("- b.md\n  Line one\n  line two");
+  expect(text.startsWith("Review comments on your work.")).toBe(true);
+});
+
+test("only comments not yet sent or resolved are still to send", () => {
+  const c = (id: number, sentAt: number | null, resolvedAt: number | null) => ({ id, sentAt, resolvedAt }) as Comment;
+  expect(unsentComments([c(1, null, null), c(2, 5, null), c(3, null, 5)]).map((x) => x.id)).toEqual([1]);
 });

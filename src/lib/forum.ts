@@ -100,6 +100,47 @@ export const taskPrompt = (t: Pick<Task, "num" | "title" | "body">) =>
     .filter(Boolean)
     .join("\n\n");
 
+/** What a reviewer said about a branch, as the backend's store has it. */
+export type Comment = {
+  id: number;
+  repo: string;
+  branch: string;
+  path: string;
+  line: number | null; // on the new side; none = the whole file
+  lineText: string | null;
+  tipSha: string;
+  body: string;
+  createdAt: number;
+  sentAt: number | null;
+  resolvedAt: number | null;
+};
+
+/** Comments the agent hasn't been told yet. */
+export const unsentComments = (all: Comment[]) => all.filter((c) => !c.sentAt && !c.resolvedAt);
+
+/** The line a comment belongs on in `doc` (its lines) now that the branch may have moved: where it was if that line is still
+ * there, else the nearest with the same text. null: it's about the whole file, or its line is gone. */
+export function reanchor(doc: string[], c: Pick<Comment, "line" | "lineText">): number | null {
+  if (c.line === null) return null;
+  if (doc[c.line - 1] === c.lineText) return c.line;
+  let best: number | null = null;
+  doc.forEach((text, i) => {
+    if (text === c.lineText && (best === null || Math.abs(i + 1 - c.line!) < Math.abs(best - c.line!))) best = i + 1;
+  });
+  return best;
+}
+
+/** What an agent is told about a review's comments. It's quoted line text and not only numbers, as its numbers may have
+ * moved on by the time it reads this. */
+export function feedbackText(comments: Pick<Comment, "path" | "line" | "lineText" | "body">[]) {
+  const items = comments.map((c) => {
+    const at = c.line === null ? c.path : `${c.path}:${c.line}`;
+    const quoted = c.lineText?.trim() ? ` (\`${c.lineText.trim()}\`)` : "";
+    return `- ${at}${quoted}\n  ${c.body.replaceAll("\n", "\n  ")}`;
+  });
+  return `Review comments on your work. Address each one, then commit:\n\n${items.join("\n\n")}`;
+}
+
 export type Head = { name: string; tip: string; time: number; subject: string };
 export const HEAD_FORMAT = "%(refname:short)%09%(objectname)%09%(committerdate:unix)%09%(subject)";
 
