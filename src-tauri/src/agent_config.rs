@@ -357,6 +357,10 @@ pub(crate) fn edit_toml(text: &str, edits: &[Edit]) -> Res<String> {
 pub(crate) fn edit_json(text: &str, edits: &[Edit]) -> Res<String> {
     let src = if text.trim().is_empty() { "{}\n" } else { text };
     let root = CstRootNode::parse(src, &ParseOptions::default()).map_err(err)?;
+    // Setting a key would swap a list or a scalar for a new object, losing what's there.
+    if root.value().is_some() && root.object_value().is_none() {
+        return Err("The file's top level isn't an object, so it was left alone.".into());
+    }
     for e in edits {
         let Some((last, parents)) = e.key.split_last() else { continue };
         let mut obj: CstObject = root.object_value_or_set();
@@ -537,6 +541,13 @@ mod tests {
         );
         let out = edit_json(&out, &[edit("permissions.defaultMode", None), edit("missing.key", None)]).unwrap();
         assert_eq!(parse(&out, Format::Jsonc).unwrap(), json!({ "model": "sonnet", "permissions": { "allow": [] }, "effortLevel": "high" }));
+    }
+
+    #[test]
+    fn json_edits_refuse_a_root_that_is_not_an_object() {
+        for text in ["[]", "[{\"model\": \"opus\"}]", "3"] {
+            assert!(edit_json(text, &[edit("model", Some(json!("sonnet")))]).is_err(), "{text}");
+        }
     }
 
     #[test]
