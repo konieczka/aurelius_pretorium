@@ -126,20 +126,40 @@
 
   const radius = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--r-pane")) || 16;
 
-  // Follow the body every frame: splits, the sidebar and the window all move it, mostly without resizing it.
+  // Follow the body: splits, the sidebar and the window all move it, mostly without resizing it. Not every frame (that
+  // keeps the page drawing, and the Mac warm, for as long as the tab is up): a few frames' look after anything that
+  // can move it (a resize, a transition or animation, a drag, the address), until it holds still, and a slow look
+  // now and then for whatever else.
+  let kick = () => {};
   $effect(() => {
     let last = "";
-    let frame = requestAnimationFrame(tick);
-    function tick() {
-      frame = requestAnimationFrame(tick);
+    let frame = 0;
+    let still = 0; // frames it hasn't moved in
+    const STILL = 20;
+    const step = () => {
+      frame = place() ? ((still = 0), requestAnimationFrame(step)) : ++still < STILL ? requestAnimationFrame(step) : 0;
+    };
+    kick = () => {
+      still = 0;
+      if (!frame) frame = requestAnimationFrame(step);
+    };
+    const ro = new ResizeObserver(kick);
+    ro.observe(view);
+    ro.observe(document.documentElement);
+    const moves = ["resize", "transitionrun", "transitionend", "animationstart", "animationend"];
+    for (const m of moves) window.addEventListener(m, kick, true);
+    const slow = setInterval(() => frame || place(), 1000);
+    kick();
+    /** Show, place or hide the view where the body is now. True if that changed. */
+    function place() {
       const r = view.getBoundingClientRect();
       const shown = !!tab.url && !error && r.width > 0 && r.height > 0 && !app.dragging && !picking();
       const z = zoomLevel(); // CSS px × zoom = the window's logical px
       // Until the view exists a new address has to reach it too
       const key = shown ? [r.left, r.top, r.width, r.height, z, created ? "" : tab.url].join() : "";
-      if (key === last) return;
+      if (key === last) return false;
       last = key;
-      if (!shown) return void send(id, () => invoke("web_hide", { id }));
+      if (!shown) return send(id, () => invoke("web_hide", { id })), true;
       // Opening its first page settles its project: whose cookies and logins
       const where = { project: tab.project ?? null, folder: tab.folder ?? app.workspace };
       const args = { id, url: tab.url, ...where, x: r.left * z, y: r.top * z, width: r.width * z, height: r.height * z, radius: radius() * z };
@@ -148,16 +168,27 @@
           (project) => {
             if (project !== null) (tab.project = project), (tab.folder = undefined);
             created = true;
+            kick(); // the address is no longer part of where it is
             if (focusPage) (focusPage = false), invoke("web_focus", { id });
           },
           (e) => (error = String(e)),
         ),
       );
+      return true;
     }
     return () => {
       cancelAnimationFrame(frame);
+      clearInterval(slow);
+      ro.disconnect();
+      for (const m of moves) window.removeEventListener(m, kick, true);
+      kick = () => {};
       send(id, () => invoke("web_hide", { id }));
     };
+  });
+  // What else decides whether it's shown, and where
+  $effect(() => {
+    void [tab.url, error, app.dragging, picking()];
+    kick();
   });
 
   function go() {
