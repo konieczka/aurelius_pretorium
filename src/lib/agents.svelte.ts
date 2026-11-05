@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import * as L from "./layout";
-import { allTabs, app, refreshRepo, repoKey } from "./state.svelte";
+import { allTabs, app, refreshRepoIfStale, repoKey } from "./state.svelte";
 import type { Provider } from "./usageStats";
 import { turnDone, type Turn } from "./agentTurn";
 
@@ -109,10 +109,12 @@ async function poll() {
     if (t.agent !== agent) t.agent = agent; // only on change: every write re-saves the layout
   }
   // Agents switch branches whether this window has focus or not (the git panel's poll waits for it): keep their tabs'
-  // headers current.
-  if (now - branchesAt >= 3000) {
+  // headers current. Less often in a window you're not in, and not at all in one that's out of sight (minimized, on
+  // another Space): every window polls, and each look is git run a few times per agent's folder.
+  const every = document.hasFocus() ? 3000 : 15_000;
+  if (document.visibilityState === "visible" && now - branchesAt >= every) {
     branchesAt = now;
-    new Set(allTabs().flatMap((t) => (t.kind === "term" && found[t.id]?.agent ? repoKey(t) : []))).forEach(refreshRepo);
+    new Set(allTabs().flatMap((t) => (t.kind === "term" && found[t.id]?.agent ? repoKey(t) : []))).forEach((k) => refreshRepoIfStale(k, 2500));
   }
   for (const [id, s] of Object.entries(found)) {
     const a = s.busy ? "busy" : s.attention ? "attention" : undefined;

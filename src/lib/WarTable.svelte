@@ -39,7 +39,7 @@
   import { GitBranch, MessageCircleQuestion, ShieldQuestion } from "@lucide/svelte";
   import { agentProvider, shells } from "./agents.svelte";
   import { fleetRows, fmtSpan, STATUSES, type Row, type Status } from "./fleet";
-  import { app, openBrowser, ownerOf, refreshRepo } from "./state.svelte";
+  import { app, openBrowser, ownerOf, refreshRepo, refreshRepoIfStale } from "./state.svelte";
   import { activate, folderOf, nameOf, ownerWindow, showTab, tabsIn, ws } from "./workspaces.svelte";
   import { infra, refreshInfra, webContainerPort, webPort } from "./Infra.svelte";
   import { providerName, rangeStart } from "./usageStats";
@@ -93,7 +93,7 @@
     const t = setInterval(() => {
       if (!document.hasFocus()) return;
       refreshInfra();
-      if (++ticks % 5 === 0) untrack(() => paths).forEach(refreshRepo);
+      if (++ticks % 5 === 0) untrack(() => paths).forEach((p) => refreshRepoIfStale(p, 10_000));
       if (ticks % 20 === 0) untrack(() => (countStats(keys), readUsage()));
     }, 3000);
     return () => clearInterval(t);

@@ -109,8 +109,10 @@ export function foreignOwner(t: L.Tab) {
 /** root = toplevel; main = the main checkout's toplevel when this is a linked worktree. "" root = not a repo. */
 export type Repo = { root: string; branch: string; main: string };
 const repoLooks: Record<string, number> = {};
+const repoLookedAt: Record<string, number> = {};
 /** Look up `folder`'s checkout; agents may switch branches at any time, so GitPanel calls this on every poll. */
 export async function refreshRepo(folder: string) {
+  repoLookedAt[folder] = Date.now();
   const git = (args: string[]) => invoke<string>("git", { cwd: folder, args }).then((o) => o.trim());
   // Looks overlap (header, polls): only the latest one started may write, else a slow one shows an old branch.
   const look = (repoLooks[folder] = (repoLooks[folder] ?? 0) + 1);
@@ -128,6 +130,12 @@ export async function refreshRepo(folder: string) {
   } catch {
     set({ root: "", branch: "", main: "" });
   }
+}
+
+/** `refreshRepo`, unless `folder` was looked up in the last `ms`: for polls, which overlap (agents', Fleet's, the War
+ * Table's), each running two or three git processes per folder. */
+export function refreshRepoIfStale(folder: string, ms: number) {
+  if (Date.now() - (repoLookedAt[folder] ?? 0) >= ms) return refreshRepo(folder);
 }
 
 /** Every tab of the workspace, minimized ones included. */

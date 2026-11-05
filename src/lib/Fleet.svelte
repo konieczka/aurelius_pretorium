@@ -7,7 +7,7 @@
   import { agentProvider, shells } from "./agents.svelte";
   import { byProject, fleetRows, fmtSpan, STATUSES, type Row, type Status } from "./fleet";
   import { providerName } from "./usageStats";
-  import { app, ownerOf, refreshRepo, reviewFolder } from "./state.svelte";
+  import { app, ownerOf, refreshRepo, refreshRepoIfStale, reviewFolder } from "./state.svelte";
   import { popupMenu } from "./contextMenu";
   import { nameOf, ownerWindow, showTab, tabsIn, ws } from "./workspaces.svelte";
 
@@ -45,7 +45,9 @@
     for (const r of rows) if (r.cwd && !asked.has(r.cwd)) asked.add(r.cwd), refreshRepo(r.cwd);
   });
   $effect(() => {
-    const t = setInterval(() => untrack(() => new Set(rows.map((r) => r.cwd))).forEach((c) => c && refreshRepo(c)), 15_000);
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") untrack(() => new Set(rows.map((r) => r.cwd))).forEach((c) => c && refreshRepoIfStale(c, 10_000));
+    }, 15_000);
     return () => clearInterval(t);
   });
 
