@@ -9,7 +9,7 @@ project=pretorium-e2e
 
 down() {
   ids=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
-  [ -z "$ids" ] || docker rm -f $ids >/dev/null
+  [ -z "$ids" ] || docker rm -fv $ids >/dev/null
 }
 
 # run <service> <docker run args…>
