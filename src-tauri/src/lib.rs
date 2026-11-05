@@ -41,6 +41,7 @@ struct Session {
 #[derive(Default)]
 struct Output {
     chan: Option<Channel<InvokeResponseBody>>,
+    pending: Vec<u8>, // read, not yet sent to `chan` (see `flush_output`)
     recent: Vec<u8>,
     exited: bool,
     input: Option<Instant>,  // last write or resize from the window
@@ -50,6 +51,8 @@ struct Output {
 }
 const ECHO: std::time::Duration = std::time::Duration::from_millis(300);
 const KEEP: usize = 512 * 1024; // ponytail: raw byte tail, not a parsed screen; replays the last ~512KB of output
+/// Output read within this long of the last send waits to go with what follows it (see `flush_output`).
+const BATCH: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// Shells keyed by terminal tab id: they outlive the window that started them (reloads, workspaces moved between windows).
 #[derive(Default)]
@@ -149,6 +152,7 @@ fn pty_open(
         if out.exited {
             let _ = on_data.send(InvokeResponseBody::Raw(Vec::new()));
         }
+        out.pending.clear(); // in the replay already
         out.chan = Some(on_data);
         out.signals.resize(rows, cols);
         let _ = s.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
@@ -191,6 +195,9 @@ fn pty_open(
     let out = Arc::new(Mutex::new(Output { chan: Some(on_data), ..Default::default() }));
     out.lock().unwrap().signals.resize(rows, cols);
     let sink = out.clone();
+    let (read, wake) = std::sync::mpsc::channel::<()>();
+    let flushed = out.clone();
+    std::thread::spawn(move || flush_output(&flushed, wake));
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         while let Ok(n) = reader.read(&mut buf) {
@@ -211,22 +218,49 @@ fn pty_open(
                 let cut = o.recent[cut..].iter().position(|&b| b == b'\n').map_or(cut, |i| cut + i + 1);
                 o.recent.drain(..cut);
             }
-            if let Some(c) = &o.chan {
-                if c.send(InvokeResponseBody::Raw(buf[..n].to_vec())).is_err() {
-                    o.chan = None; // window gone; output keeps accumulating until one re-attaches
-                }
+            if o.chan.is_some() {
+                o.pending.extend_from_slice(&buf[..n]);
             }
+            drop(o);
+            let _ = read.send(());
         }
-        // Empty message = shell exited.
-        let mut o = sink.lock().unwrap();
-        o.exited = true;
-        if let Some(c) = &o.chan {
-            let _ = c.send(InvokeResponseBody::Raw(Vec::new()));
-        }
+        // Dropping `read` tells the flusher the shell exited.
     });
 
     sessions.insert(id, Session { input, master: pair.master, child, out, cwd, watch: Default::default(), work: Default::default(), transcript: Default::default(), moved: None });
     Ok(true)
+}
+
+/// Send a shell's output to its window as it's read, but no more often than every `BATCH`: each message is a script run
+/// in the page (and above 1KB a fetch too), and an agent's screen or a build log comes in many small reads. Output
+/// after a pause goes at once, so typing doesn't wait. Ends when the reader does (`wake` closes): what's left goes,
+/// then an empty message, which says the shell exited.
+fn flush_output(out: &Mutex<Output>, wake: std::sync::mpsc::Receiver<()>) {
+    let flush = |o: &mut Output| {
+        if o.pending.is_empty() {
+            return;
+        }
+        let data = std::mem::take(&mut o.pending);
+        if o.chan.as_ref().is_some_and(|c| c.send(InvokeResponseBody::Raw(data)).is_err()) {
+            o.chan = None; // window gone; output keeps accumulating in `recent` until one re-attaches
+        }
+    };
+    let mut sent = Instant::now() - BATCH;
+    while wake.recv().is_ok() {
+        let wait = BATCH.saturating_sub(sent.elapsed());
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
+        }
+        while wake.try_recv().is_ok() {}
+        sent = Instant::now();
+        flush(&mut out.lock().unwrap());
+    }
+    let mut o = out.lock().unwrap();
+    flush(&mut o);
+    o.exited = true;
+    if let Some(c) = &o.chan {
+        let _ = c.send(InvokeResponseBody::Raw(Vec::new()));
+    }
 }
 
 #[tauri::command]
@@ -1302,6 +1336,53 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use super::{flush_output, Output, BATCH};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+    use tauri::ipc::{Channel, InvokeResponseBody};
+
+    #[test]
+    fn output_goes_at_once_after_a_pause_and_in_batches_in_a_burst() {
+        let got = Arc::new(Mutex::new(Vec::<(Instant, Vec<u8>)>::new()));
+        let sink = got.clone();
+        let chan = Channel::new(move |b| {
+            if let InvokeResponseBody::Raw(v) = b {
+                sink.lock().unwrap().push((Instant::now(), v));
+            }
+            Ok(())
+        });
+        let out = Arc::new(Mutex::new(Output { chan: Some(chan), ..Default::default() }));
+        let (read, wake) = std::sync::mpsc::channel();
+        let flusher = {
+            let out = out.clone();
+            std::thread::spawn(move || flush_output(&out, wake))
+        };
+        let put = |b: &[u8]| {
+            out.lock().unwrap().pending.extend_from_slice(b);
+            read.send(()).unwrap();
+        };
+        let start = Instant::now();
+        put(b"$ ");
+        while got.lock().unwrap().is_empty() {
+            std::thread::yield_now();
+        }
+        assert!(got.lock().unwrap()[0].0 - start < BATCH, "the first output after a pause doesn't wait");
+        let mut burst = Vec::new();
+        for i in 0..200u8 {
+            put(&[i]);
+            burst.push(i);
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        drop(read); // the shell exits
+        flusher.join().unwrap();
+        let got = got.lock().unwrap();
+        let (last, sent) = got.split_last().unwrap();
+        assert!(last.1.is_empty(), "ends with the exit message");
+        assert!(out.lock().unwrap().exited);
+        assert_eq!(sent.iter().flat_map(|(_, v)| v.clone()).collect::<Vec<_>>(), [b"$ ".to_vec(), burst].concat(), "everything, in order");
+        assert!(sent.len() < 20, "200 reads went in {} messages", sent.len());
+    }
+
     #[test]
     fn finds_the_files_a_terminal_names() {
         let root = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pretorium-links-{}", std::process::id()));
