@@ -194,7 +194,7 @@
       else term.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
     };
     const id = tabId;
-    // `dark` seeds the shell's env (COLORFGBG, GROK_APPEARANCE) for agents that only read the theme at startup.
+    // `dark` picks Grok's theme: it's the one agent that doesn't take it from the terminal.
     invoke<boolean>("pty_open", { id, cwd, cols: term.cols, rows: term.rows, dark: theme.dark, onData })
       .then((spawned) => {
         e.ready = true;

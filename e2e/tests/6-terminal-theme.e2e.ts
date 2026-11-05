@@ -40,7 +40,7 @@ const reports = (browser: Browser) =>
       .map((d) => (d === "\x1b[?997;1n" ? "dark" : "light")),
   );
 
-/** The theme each opened shell was told: agents that only look at startup read it from the env. */
+/** The theme each shell was opened with: Grok's is set from it. */
 const openedDark = (browser: Browser) =>
   browser.evaluate(() =>
     (window as unknown as { __e2eCalls: Calls }).__e2eCalls.filter((c) => c.cmd === "pty_open").map((c) => c.args?.dark),
@@ -114,7 +114,7 @@ test("a terminal in a tab behind another answers with the theme's background", a
   expect((await answers(browser, "\x1b]11;")).map(darkBg)).toEqual([true, false]);
 });
 
-test("a new shell is told the theme, for agents that only look at startup", async ({ app, screen, browser }) => {
+test("a new shell is opened with the current theme", async ({ app, screen, browser }) => {
   await browser.emulateMedia({ colorScheme: "light" });
   await app.open("/e2e");
   await openTerminal(browser, screen);
