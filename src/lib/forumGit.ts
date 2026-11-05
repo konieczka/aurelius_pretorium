@@ -1,13 +1,13 @@
 // What the Forum reads from git. Each look runs git a handful of times, so it's only done while the page is open, and a
 // branch's size is kept: it can't change while its tip and main's stay put.
 import { invoke } from "@tauri-apps/api/core";
-import { COMMIT_FORMAT, dirtyCount, forumLists, HEAD_FORMAT, parseCommits, parseHeads, parseShortstat, type DiffSize, type Head, type Review, type Task } from "./forum";
+import { COMMIT_FORMAT, dirtyCount, forumLists, HEAD_FORMAT, parseCommits, parseHeads, parseShortstat, type DiffSize, type Head, type Review, type Run, type Task } from "./forum";
 import { mainBranch } from "./gitBranch";
 import { parseWorktrees } from "./gitOps";
 
 const run = (cwd: string, args: string[]) => invoke<string>("git", { cwd, args });
 
-export type ForumData = { repo: string; main: string | null; mainTip: string; reviews: Review[]; branches: Head[]; tasks: Task[]; sizes: Record<string, DiffSize> };
+export type ForumData = { repo: string; main: string | null; mainTip: string; reviews: Review[]; branches: Head[]; tasks: Task[]; runs: Run[]; sizes: Record<string, DiffSize> };
 
 const sizes = new Map<string, DiffSize>();
 
@@ -27,11 +27,12 @@ async function sizeOf(at: string, mainTip: string, tip: string) {
  * hundreds of branches, and they'd cost processes for each. */
 export async function loadForum(at: string): Promise<ForumData> {
   const main = await mainBranch(at);
-  const [headsOut, unmergedOut, worktreesOut, tasks] = await Promise.all([
+  const [headsOut, unmergedOut, worktreesOut, tasks, runs] = await Promise.all([
     run(at, ["for-each-ref", `--format=${HEAD_FORMAT}`, "refs/heads"]),
     main ? run(at, ["for-each-ref", "--format=%(refname:short)", `--no-merged=${main}`, "refs/heads"]) : Promise.resolve(""),
     run(at, ["worktree", "list", "--porcelain"]),
     invoke<Task[]>("task_list", { repo: at }).catch(() => [] as Task[]),
+    invoke<Run[]>("run_list", { repo: at }).catch(() => [] as Run[]),
   ]);
   const heads = parseHeads(headsOut);
   const worktrees = parseWorktrees(worktreesOut);
@@ -44,7 +45,7 @@ export async function loadForum(at: string): Promise<ForumData> {
   const { reviews, branches } = forumLists(heads, new Set(unmergedOut.split("\n").filter(Boolean)), worktrees, main, tasks, dirty);
   const mainTip = heads.find((h) => h.name === main)?.tip ?? "";
   const sized = await Promise.all(reviews.filter((r) => r.ahead && mainTip).map(async (r) => [r.branch, await sizeOf(at, mainTip, r.tip).catch(() => ({ files: 0, added: 0, removed: 0 }))] as const));
-  return { repo: at, main, mainTip, reviews, branches, tasks, sizes: Object.fromEntries(sized) };
+  return { repo: at, main, mainTip, reviews, branches, tasks, runs, sizes: Object.fromEntries(sized) };
 }
 
 /** The commits `branch` has that `main` doesn't, latest first. */

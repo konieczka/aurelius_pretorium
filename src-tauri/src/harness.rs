@@ -2,7 +2,7 @@
 //! browser (Playwright can't drive the macOS webview). `POST /invoke/<command>` with the command's arguments as JSON
 //! answers with its result, or a 500 with its error. Built only with the `e2e` feature.
 
-use crate::{db, forum::store, infra, Res};
+use crate::{db, forum::{self, store}, infra, Res};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -95,12 +95,13 @@ fn git_allowed(args: &[String]) -> bool {
 }
 
 /// The Forum's records, for one harness run: nothing to clean up, and the app's own database stays out of it.
-fn forum_db() -> &'static std::sync::Mutex<rusqlite::Connection> {
-    static DB: std::sync::OnceLock<std::sync::Mutex<rusqlite::Connection>> = std::sync::OnceLock::new();
-    DB.get_or_init(|| {
+fn the_forum() -> &'static forum::Forum {
+    static FORUM: std::sync::OnceLock<forum::Forum> = std::sync::OnceLock::new();
+    FORUM.get_or_init(|| {
         let mut c = rusqlite::Connection::open_in_memory().expect("in-memory database");
         store::migrate(&mut c).expect("the Forum's schema");
-        std::sync::Mutex::new(c)
+        let fixtures = std::env::var("E2E_FIXTURES").unwrap_or_default();
+        forum::Forum::new(Ok(c), std::path::Path::new(&fixtures).join(".forum/data"))
     })
 }
 
@@ -142,7 +143,24 @@ async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
             }
             json(crate::git(s("cwd"), args).await)
         }
-        "task_list" => json(store::task_list(&forum_db().lock().unwrap(), &s("repo"))),
+        "task_list" => json(the_forum().db(|c| store::task_list(c, &s("repo")))),
+        "task_create" if in_fixtures(&s("repo")) => json(the_forum().db(|c| store::task_create(c, &s("repo"), &s("title"), &s("body"), forum::now_ms()))),
+        "task_update" => json(the_forum().db(|c| store::task_update(c, n("id"), &s("title"), &s("body"), forum::now_ms()))),
+        "task_set_state" => json(the_forum().db(|c| store::task_set_state(c, n("id"), &s("state"), forum::now_ms()))),
+        "run_list" => json(the_forum().db(|c| store::run_list(c, &s("repo")))),
+        "run_start" => {
+            let req: forum::StartRun = arg(&a, "req")?;
+            let repo = the_forum().db(|c| store::task_get(c, req.task_id))?.repo;
+            if !in_fixtures(&repo) {
+                return Err(format!("The e2e harness doesn't start runs in {repo}"));
+            }
+            json(the_forum().start_run(req, forum::now_ms()))
+        }
+        "repo_settings_get" => json(the_forum().db(|c| store::settings_get(c, &s("repo")))),
+        "repo_settings_set" => {
+            let settings: store::RepoSettings = arg(&a, "settings")?;
+            json(the_forum().db(|c| store::settings_set(c, &s("repo"), &settings)))
+        }
         _ => Err(format!("The e2e harness doesn't serve {cmd}")),
     }
 }

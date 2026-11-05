@@ -1,4 +1,5 @@
 // The Forum's pure logic: what it shows, worked out from git's and the backend's answers.
+import type { Shell } from "./agents.svelte";
 import type { Worktree } from "./gitOps";
 
 export type ForumTab = "tasks" | "reviews" | "branches";
@@ -31,6 +32,73 @@ export type Task = {
   createdAt: number;
   updatedAt: number;
 };
+
+/** An agent's stint at some work, as the backend's store has it. */
+export type Run = {
+  id: number;
+  taskId: number | null;
+  repo: string;
+  branch: string;
+  worktree: string;
+  shellId: string;
+  agent: string;
+  executor: string;
+  startedAt: number;
+  agentSeenAt: number | null;
+  endedAt: number | null;
+  endReason: string | null;
+};
+
+export type RepoSettings = { setupCmd: string; checks: { name: string; command: string }[]; mergeStrategy: string };
+
+/** A task's latest run. `runs` come latest first. */
+export const latestRun = (runs: Run[], taskId: number) => runs.find((r) => r.taskId === taskId);
+
+export type TaskStatusId = "draft" | "starting" | "working" | "needs-you" | "your-turn" | "interrupted" | "didnt-start" | "ready" | "stopped" | "merged" | "done" | "dropped";
+const STATUS_LABELS: Record<TaskStatusId, string> = {
+  draft: "Draft",
+  starting: "Starting",
+  working: "Working",
+  "needs-you": "Needs you",
+  "your-turn": "Your turn",
+  interrupted: "Interrupted",
+  "didnt-start": "Didn't start",
+  ready: "Ready",
+  stopped: "Stopped",
+  merged: "Merged",
+  done: "Done",
+  dropped: "Dropped",
+};
+
+/** What to show for a task, worked out fresh each time: only its being open, done or dropped is stored. An agent idle at
+ * its prompt hasn't finished, it's waiting for you: "Your turn". `changed`: its branch has work main doesn't. */
+export function taskStatus(task: Task, run: Run | undefined, shell: Pick<Shell, "agent" | "busy" | "attention" | "asking"> | undefined, changed: boolean) {
+  const id = ((): TaskStatusId => {
+    if (task.state === "done") return task.mergedSha ? "merged" : "done";
+    if (task.state === "dropped") return "dropped";
+    if (!run) return "draft";
+    if (!run.endedAt) {
+      if (!shell?.agent) return "starting";
+      if (shell.asking || shell.attention) return "needs-you";
+      return shell.busy ? "working" : "your-turn";
+    }
+    if (run.endReason === "interrupted") return "interrupted";
+    if (run.endReason === "never_started") return "didnt-start";
+    return changed ? "ready" : "stopped";
+  })();
+  return { id, label: STATUS_LABELS[id] };
+}
+
+/** What an agent is told when it's started on a task. Starts with words, not the title: a title starting with a hyphen would
+ * read as an option on the agent's command line. */
+export const taskPrompt = (t: Pick<Task, "num" | "title" | "body">) =>
+  [
+    `Task T-${t.num}: ${t.title}`,
+    t.body.trim(),
+    "You're on a branch of your own, in a worktree of your own. Commit your work here as you go. Don't merge or push it: it will be reviewed first.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
 export type Head = { name: string; tip: string; time: number; subject: string };
 export const HEAD_FORMAT = "%(refname:short)%09%(objectname)%09%(committerdate:unix)%09%(subject)";

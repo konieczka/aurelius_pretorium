@@ -10,7 +10,7 @@ const ASK = `Review ${SCOPE}. Look for bugs, regressions and risky code, confirm
 export const FIX = "Fix every issue you found in the review.";
 
 /** Quoted for the shell: 'it'\''s' */
-const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /** What to type in a shell to start a review with `agent` (started by `command`), and what to type into it after. */
 export function reviewLaunch(agent: Provider, command: string, fix: boolean): { command: string; steps: Step[] } {

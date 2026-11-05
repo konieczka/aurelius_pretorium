@@ -137,7 +137,7 @@
       k === "w" && agents.open ? closeAgents :
       k === "j" && e.shiftKey ? toggleFleet :
       k === "y" && e.shiftKey ? toggleWar :
-      k === "w" && war.open && war.dock ? closeDock :
+      k === "w" && (war.open || forum.open) && war.dock ? closeDock :
       k === "w" && war.open ? closeWar :
       k === "w" && forum.open ? closeForum :
       k === "s" && agents.open ? saveAgentFile :

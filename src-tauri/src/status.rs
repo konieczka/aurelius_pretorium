@@ -304,9 +304,152 @@ impl Watch {
     }
 }
 
+/// How a run's shell is, as of a poll.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Presence {
+    NoShell, // none yet, or it's gone
+    Idle,    // the shell itself is in the foreground, at its prompt
+    Job,     // something else is: a setup command, or a program the agent started (its editor, its tests)
+    Agent,   // the agent is
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RunEnd {
+    AgentExited,
+    ShellClosed,
+    NeverStarted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RunEvent {
+    AgentSeen,
+    Ended(RunEnd),
+}
+
+/// How long a run has to show an agent. Starts counting only while nothing's running, so a long setup command doesn't count.
+pub const RUN_APPEAR: Duration = Duration::from_secs(60);
+/// How long the shell has to be back at its prompt before the agent counts as gone. Goes by time, not polls: there's a poll
+/// a second per window, and an agent's child in the foreground can hide it for a moment.
+pub const RUN_GONE: Duration = Duration::from_secs(3);
+
+/// Whether a run's agent came and went. Going idle at its prompt isn't going: it's the shell coming back that says so.
+#[derive(Debug)]
+pub struct RunTrack {
+    started: Instant,
+    had_shell: bool,
+    seen: bool,
+    idle_since: Option<Instant>,
+}
+
+impl RunTrack {
+    pub fn new(now: Instant) -> Self {
+        RunTrack { started: now, had_shell: false, seen: false, idle_since: None }
+    }
+
+    /// Advance with how the shell is now; returns what changed, if anything. After `Ended`, stop stepping it.
+    pub fn step(&mut self, now: Instant, presence: Presence) -> Option<RunEvent> {
+        match presence {
+            Presence::NoShell if self.had_shell => Some(RunEvent::Ended(if self.seen { RunEnd::ShellClosed } else { RunEnd::NeverStarted })),
+            // Its window hasn't opened the terminal yet
+            Presence::NoShell => (now.saturating_duration_since(self.started) >= RUN_APPEAR).then_some(RunEvent::Ended(RunEnd::NeverStarted)),
+            Presence::Idle => {
+                self.had_shell = true;
+                let since = *self.idle_since.get_or_insert(now);
+                let waited = now.saturating_duration_since(since);
+                if self.seen {
+                    (waited >= RUN_GONE).then_some(RunEvent::Ended(RunEnd::AgentExited))
+                } else {
+                    (waited >= RUN_APPEAR).then_some(RunEvent::Ended(RunEnd::NeverStarted))
+                }
+            }
+            Presence::Job => {
+                self.had_shell = true;
+                self.idle_since = None;
+                None
+            }
+            Presence::Agent => {
+                self.had_shell = true;
+                self.idle_since = None;
+                (!std::mem::replace(&mut self.seen, true)).then_some(RunEvent::AgentSeen)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_sees_its_agent_once_and_ends_when_the_shell_is_back_for_a_while() {
+        let t = Instant::now();
+        let mut r = RunTrack::new(t);
+        assert_eq!(r.step(t, Presence::NoShell), None); // the window hasn't opened it yet
+        assert_eq!(r.step(t, Presence::Idle), None); // the shell is starting
+        assert_eq!(r.step(t + Duration::from_secs(1), Presence::Agent), Some(RunEvent::AgentSeen));
+        assert_eq!(r.step(t + Duration::from_secs(2), Presence::Agent), None);
+        assert_eq!(r.step(t + Duration::from_secs(3), Presence::Idle), None);
+        assert_eq!(r.step(t + Duration::from_secs(3) + RUN_GONE, Presence::Idle), Some(RunEvent::Ended(RunEnd::AgentExited)));
+    }
+
+    #[test]
+    fn something_the_agent_runs_in_the_foreground_doesnt_end_its_run() {
+        let t = Instant::now();
+        let mut r = RunTrack::new(t);
+        r.step(t, Presence::Agent);
+        for s in 1..60 {
+            assert_eq!(r.step(t + Duration::from_secs(s), Presence::Job), None, "its editor or tests");
+        }
+        assert_eq!(r.step(t + Duration::from_secs(61), Presence::Agent), None);
+    }
+
+    #[test]
+    fn a_moment_at_the_prompt_doesnt_end_a_run() {
+        let t = Instant::now();
+        let mut r = RunTrack::new(t);
+        r.step(t, Presence::Agent);
+        assert_eq!(r.step(t + Duration::from_secs(1), Presence::Idle), None);
+        assert_eq!(r.step(t + Duration::from_secs(2), Presence::Agent), None); // it was back in time
+        assert_eq!(r.step(t + Duration::from_secs(3), Presence::Idle), None);
+        assert_eq!(r.step(t + Duration::from_secs(4), Presence::Idle), None, "the wait starts over");
+    }
+
+    #[test]
+    fn a_long_setup_command_isnt_a_failure_to_start() {
+        let t = Instant::now();
+        let mut r = RunTrack::new(t);
+        r.step(t, Presence::Idle);
+        assert_eq!(r.step(t + RUN_APPEAR * 5, Presence::Job), None);
+        assert_eq!(r.step(t + RUN_APPEAR * 5 + Duration::from_secs(1), Presence::Agent), Some(RunEvent::AgentSeen));
+    }
+
+    #[test]
+    fn a_shell_back_at_its_prompt_with_no_agent_never_started_it() {
+        let t = Instant::now();
+        let mut r = RunTrack::new(t);
+        assert_eq!(r.step(t, Presence::Idle), None);
+        assert_eq!(r.step(t + RUN_APPEAR - Duration::from_secs(1), Presence::Idle), None);
+        assert_eq!(r.step(t + RUN_APPEAR, Presence::Idle), Some(RunEvent::Ended(RunEnd::NeverStarted)));
+    }
+
+    #[test]
+    fn a_terminal_never_opened_never_started() {
+        let t = Instant::now();
+        let mut r = RunTrack::new(t);
+        assert_eq!(r.step(t + RUN_APPEAR - Duration::from_secs(1), Presence::NoShell), None);
+        assert_eq!(r.step(t + RUN_APPEAR, Presence::NoShell), Some(RunEvent::Ended(RunEnd::NeverStarted)));
+    }
+
+    #[test]
+    fn a_shell_closed_ends_the_run_at_once() {
+        let t = Instant::now();
+        let mut seen = RunTrack::new(t);
+        seen.step(t, Presence::Agent);
+        assert_eq!(seen.step(t, Presence::NoShell), Some(RunEvent::Ended(RunEnd::ShellClosed)));
+        let mut unseen = RunTrack::new(t);
+        unseen.step(t, Presence::Idle);
+        assert_eq!(unseen.step(t, Presence::NoShell), Some(RunEvent::Ended(RunEnd::NeverStarted)));
+    }
 
     // Titles as the CLIs actually set them, working then idle.
     #[test]

@@ -181,6 +181,88 @@ pub fn task_set_state(conn: &Connection, id: i64, state: &str, now: i64) -> Res<
     task_get(conn, id)
 }
 
+/// Where a task works, once it has been started.
+pub fn task_set_work(conn: &Connection, id: i64, branch: &str, worktree: &str, now: i64) -> Res<Task> {
+    conn.execute("UPDATE tasks SET branch = ?2, worktree = ?3, updated_at = ?4 WHERE id = ?1", params![id, branch, worktree, now]).map_err(err)?;
+    task_get(conn, id)
+}
+
+/// An agent's stint at some work: its shell, and when it came and went. What it's doing right now isn't here: the
+/// terminals say that (`pty_status`), and it would go stale.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub id: i64,
+    pub task_id: Option<i64>,
+    pub repo: String,
+    pub branch: String,
+    pub worktree: String,
+    pub shell_id: String,
+    pub agent: String,
+    pub executor: String,
+    pub started_at: i64,
+    pub agent_seen_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    pub end_reason: Option<String>,
+}
+
+const RUN: &str = "id, task_id, repo, branch, worktree, shell_id, agent, executor, started_at, agent_seen_at, ended_at, end_reason";
+
+fn run(r: &Row) -> rusqlite::Result<Run> {
+    Ok(Run {
+        id: r.get(0)?,
+        task_id: r.get(1)?,
+        repo: r.get(2)?,
+        branch: r.get(3)?,
+        worktree: r.get(4)?,
+        shell_id: r.get(5)?,
+        agent: r.get(6)?,
+        executor: r.get(7)?,
+        started_at: r.get(8)?,
+        agent_seen_at: r.get(9)?,
+        ended_at: r.get(10)?,
+        end_reason: r.get(11)?,
+    })
+}
+
+pub struct NewRun<'a> {
+    pub task_id: Option<i64>,
+    pub repo: &'a str,
+    pub branch: &'a str,
+    pub worktree: &'a str,
+    pub shell_id: &'a str,
+    pub agent: &'a str,
+}
+
+pub fn run_insert(conn: &Connection, r: &NewRun, now: i64) -> Res<Run> {
+    conn.query_row(
+        &format!("INSERT INTO runs (task_id, repo, branch, worktree, shell_id, agent, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING {RUN}"),
+        params![r.task_id, r.repo, r.branch, r.worktree, r.shell_id, r.agent, now],
+        run,
+    )
+    .map_err(err)
+}
+
+/// A repo's runs, latest first. Enough to show what's going on, not its whole history.
+pub fn run_list(conn: &Connection, repo: &str) -> Res<Vec<Run>> {
+    let mut q = conn.prepare(&format!("SELECT {RUN} FROM runs WHERE repo = ?1 ORDER BY id DESC LIMIT 500")).map_err(err)?;
+    let rows = q.query_map([repo], run).map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+pub fn run_open_for_task(conn: &Connection, task: i64) -> Res<Option<Run>> {
+    conn.query_row(&format!("SELECT {RUN} FROM runs WHERE task_id = ?1 AND ended_at IS NULL ORDER BY id DESC LIMIT 1"), [task], run).optional().map_err(err)
+}
+
+pub fn run_seen(conn: &Connection, id: i64, now: i64) -> Res<()> {
+    conn.execute("UPDATE runs SET agent_seen_at = COALESCE(agent_seen_at, ?2) WHERE id = ?1", params![id, now]).map(|_| ()).map_err(err)
+}
+
+/// A run's end. The first one stands: a run can't end twice.
+pub fn run_end(conn: &Connection, id: i64, reason: &str, now: i64) -> Res<()> {
+    conn.execute("UPDATE runs SET ended_at = ?2, end_reason = ?3 WHERE id = ?1 AND ended_at IS NULL", params![id, now, reason]).map(|_| ()).map_err(err)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CheckCommand {
     pub name: String,
@@ -319,6 +401,32 @@ mod tests {
         assert_eq!(ends("live"), (9, "interrupted".to_string()));
         assert_eq!(ends("over"), (5, "gone".to_string()));
         assert_eq!(sweep(&c, 10).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_run_records_when_its_agent_came_and_only_its_first_end() {
+        let c = db();
+        let new = NewRun { task_id: None, repo: "/r", branch: "b", worktree: "/w", shell_id: "s", agent: "claude" };
+        let r = run_insert(&c, &new, 1).unwrap();
+        assert_eq!((r.executor.as_str(), r.agent_seen_at, r.ended_at), ("host", None, None));
+        run_seen(&c, r.id, 2).unwrap();
+        run_seen(&c, r.id, 3).unwrap();
+        run_end(&c, r.id, "agent_exited", 4).unwrap();
+        run_end(&c, r.id, "shell_closed", 5).unwrap();
+        let got = &run_list(&c, "/r").unwrap()[0];
+        assert_eq!((got.agent_seen_at, got.ended_at, got.end_reason.as_deref()), (Some(2), Some(4), Some("agent_exited")));
+    }
+
+    #[test]
+    fn only_a_run_still_going_counts_as_a_tasks_open_run() {
+        let c = db();
+        let t = task_create(&c, "/r", "T", "", 1).unwrap();
+        assert_eq!(run_open_for_task(&c, t.id).unwrap(), None);
+        let new = NewRun { task_id: Some(t.id), repo: "/r", branch: "b", worktree: "/w", shell_id: "s", agent: "claude" };
+        let r = run_insert(&c, &new, 1).unwrap();
+        assert_eq!(run_open_for_task(&c, t.id).unwrap().map(|o| o.id), Some(r.id));
+        run_end(&c, r.id, "agent_exited", 2).unwrap();
+        assert_eq!(run_open_for_task(&c, t.id).unwrap(), None);
     }
 
     #[test]

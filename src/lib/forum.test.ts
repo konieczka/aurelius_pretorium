@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dirtyCount, forumLists, forumProjects, parseCommits, parseHeads, parseShortstat, type Head, type Task } from "./forum";
+import { dirtyCount, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, taskPrompt, taskStatus, type Head, type Run, type Task } from "./forum";
 
 test("a project is a repo's main checkout, however many of its worktrees are open", () => {
   const repos = {
@@ -65,4 +65,50 @@ test("a finished or dropped task doesn't hold its branch up as a review", () => 
 test("the main branch is never listed, even in a worktree of its own, and the latest work comes first", () => {
   const lists = forumLists([head("main"), head("old", 1), head("new", 9)], new Set(["old", "new", "main"]), [{ path: "/r", branch: "main" }], "main", [], { "/r": 2 });
   expect(names(lists)).toEqual({ reviews: [], branches: ["new", "old"] });
+});
+
+const run = (more: Partial<Run> = {}): Run => ({ id: 1, taskId: 1, repo: "/r", branch: "b", worktree: "/w", shellId: "s", agent: "claude", executor: "host", startedAt: 1, agentSeenAt: null, endedAt: null, endReason: null, ...more });
+const shell = (more: Partial<{ agent: string | null; busy: boolean; attention: boolean; asking: "question" | "approval" | null }> = {}) => ({ agent: "claude", busy: false, attention: false, asking: null, ...more });
+const statusOf = (...a: Parameters<typeof taskStatus>) => taskStatus(...a).id;
+
+test("a task's state comes from what's happening now", () => {
+  const t = task("b");
+  expect(statusOf(t, undefined, undefined, false)).toBe("draft");
+  expect(statusOf(t, run(), undefined, false)).toBe("starting"); // no terminal yet
+  expect(statusOf(t, run(), shell({ agent: null }), false)).toBe("starting"); // its setup command, say
+  expect(statusOf(t, run(), shell({ busy: true }), false)).toBe("working");
+  expect(statusOf(t, run(), shell(), false)).toBe("your-turn"); // idle at its prompt: not finished, waiting
+});
+
+test("an agent asking or trying to get your attention needs you, even while busy", () => {
+  expect(statusOf(task("b"), run(), shell({ busy: true, asking: "approval" }), false)).toBe("needs-you");
+  expect(statusOf(task("b"), run(), shell({ attention: true }), false)).toBe("needs-you");
+});
+
+test("a run that's over says how, and its work decides whether there's something to review", () => {
+  const over = (endReason: string) => run({ endedAt: 5, endReason });
+  expect(statusOf(task("b"), over("interrupted"), undefined, true)).toBe("interrupted");
+  expect(statusOf(task("b"), over("never_started"), undefined, false)).toBe("didnt-start");
+  expect(statusOf(task("b"), over("agent_exited"), undefined, true)).toBe("ready");
+  expect(statusOf(task("b"), over("agent_exited"), undefined, false)).toBe("stopped");
+});
+
+test("a closed task stays closed whatever its last run did", () => {
+  expect(statusOf(task("b", "dropped"), run(), shell({ busy: true }), true)).toBe("dropped");
+  expect(statusOf(task("b", "done"), undefined, undefined, false)).toBe("done");
+  expect(statusOf({ ...task("b", "done"), mergedSha: "abc" }, undefined, undefined, false)).toBe("merged");
+});
+
+test("a task's latest run is the first of its own", () => {
+  const runs = [run({ id: 3, taskId: 2 }), run({ id: 2, taskId: 1 }), run({ id: 1, taskId: 1 })];
+  expect(latestRun(runs, 1)?.id).toBe(2);
+  expect(latestRun(runs, 9)).toBeUndefined();
+});
+
+test("an agent is told its task and to commit but not merge, whatever the title starts with", () => {
+  const p = taskPrompt({ num: 3, title: "--force it", body: "  Details.  " });
+  expect(p.startsWith("Task T-3: --force it\n\nDetails.\n\n")).toBe(true);
+  expect(p).toContain("Commit your work");
+  expect(p).toContain("Don't merge");
+  expect(taskPrompt({ num: 3, title: "T", body: " " })).not.toContain("\n\n\n");
 });

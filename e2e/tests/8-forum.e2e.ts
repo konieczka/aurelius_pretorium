@@ -70,3 +70,92 @@ test("nothing reads git while the Forum is closed", async ({ app, browser, scree
   await new Promise((r) => setTimeout(r, 6000)); // past the page's look interval
   expect(await looks()).toBe(before);
 });
+
+const tasksTab = (browser: Browser) => browser.locator(".tabs [role=tab]").filter({ hasText: "Tasks" });
+const inRow = (browser: Browser, title: string, more: string) => browser.locator(`.forum li[data-task="${title}"] ${more}`.trim());
+const typed = (browser: Browser) =>
+  browser.evaluate(() =>
+    (window as unknown as { __e2eCalls: { cmd: string; args: { data: string } }[] }).__e2eCalls.filter((c) => c.cmd === "pty_write").map((c) => c.args.data).join(""),
+  );
+const shellOpened = (browser: Browser) =>
+  browser.evaluate(() => (window as unknown as { __e2eCalls: { cmd: string; args: { id: string; cwd: string } }[] }).__e2eCalls.findLast((c) => c.cmd === "pty_open")?.args ?? null);
+const setShell = (browser: Browser, id: string, cwd: string, s: Record<string, unknown>) =>
+  browser.evaluate(
+    ([id, cwd, s]) => {
+      (window as unknown as { __e2eShells: Record<string, unknown> }).__e2eShells[id as string] = { agent: "claude", quiet: null, title: "", cwd, busy: false, attention: false, asking: null, since: 0, ...(s as object) };
+      return null;
+    },
+    [id, cwd, s] as const,
+  );
+
+async function createTask(browser: Browser, screen: Screen, title: string) {
+  await tasksTab(browser).tap();
+  await screen.getByRole("button", "New task").tap();
+  await screen.getByLabel("Task title").fill(title);
+  await screen.getByLabel("Task description").fill("Make it so.");
+  await screen.getByRole("button", "Create task").tap();
+}
+
+test("a task starts as a draft, and running it opens its agent in a worktree of its own", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  await createTask(browser, screen, "Add billing");
+  const row = (more = "") => inRow(browser, "Add billing", more);
+  await expect(row("[data-status]")).toHaveText("Draft");
+
+  await row("button").filter({ hasText: "Run" }).tap();
+  await expect(browser.locator(".box")).toContainText("Claude");
+  await expect(browser.locator(".box")).not.toContainText("Grok"); // not installed
+  await browser.locator(".box [role=option]").filter({ hasText: "Claude" }).tap();
+
+  // The terminal opens beside the page, in the new worktree, and the agent is told to read its prompt
+  await expect(browser.locator(".war-dock")).toBeVisible();
+  await expect.poll(() => typed(browser)).toContain(`claude "$(cat '`);
+  await expect.poll(() => typed(browser)).toContain("prompt.md");
+  const shell = (await shellOpened(browser))!;
+  expect(shell.cwd).toMatch(/harbor-agent-T-\d+-add-billing$/);
+  await expect(row("[data-status]")).toHaveText("Starting");
+  await expect(row()).toContainText("agent/T-");
+
+  // Its state follows the terminal's
+  await setShell(browser, shell.id, shell.cwd, { busy: true });
+  await expect(row("[data-status]")).toHaveText("Working");
+  await setShell(browser, shell.id, shell.cwd, { asking: "approval" });
+  await expect(row("[data-status]")).toHaveText("Needs you");
+  await setShell(browser, shell.id, shell.cwd, {});
+  await expect(row("[data-status]")).toHaveText("Your turn");
+
+  // Closing the side terminal leaves the run going, and it opens again
+  await screen.getByRole("button", "Close the side terminal").tap();
+  await expect(browser.locator(".war-dock")).toBeHidden();
+  await row("button").filter({ hasText: "Terminal" }).tap();
+  await expect(browser.locator(".war-dock")).toBeVisible();
+  await screen.getByRole("button", "Close the side terminal").tap();
+
+  // It's a review now, under its task's title
+  await browser.locator(".tabs [role=tab]").filter({ hasText: "Reviews" }).tap();
+  await expect(browser.locator(".forum ul")).toContainText("Add billing");
+});
+
+test("a setup command runs before the agent", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  await tasksTab(browser).tap();
+  await screen.getByRole("button", "Setup command").tap();
+  await browser.locator(".box input").fill("make setup");
+  await browser.keyboard.press("Enter");
+  await createTask(browser, screen, "Needs setup");
+  const row = (more = "") => inRow(browser, "Needs setup", more);
+  await row("button").filter({ hasText: "Run" }).tap();
+  await browser.locator(".box [role=option]").filter({ hasText: "Codex" }).tap();
+  await expect.poll(() => typed(browser)).toContain(`make setup && codex "$(cat '`);
+});
+
+test("a task can be dropped and brought back", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  await createTask(browser, screen, "Maybe later");
+  const row = (more = "") => inRow(browser, "Maybe later", more);
+  await row(".icon-btn").tap();
+  await expect(row("[data-status]")).toHaveText("Dropped");
+  await expect(row("button").filter({ hasText: "Run" })).toHaveCount(0);
+  await row(".icon-btn").tap();
+  await expect(row("[data-status]")).toHaveText("Draft");
+});
