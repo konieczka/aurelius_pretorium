@@ -394,8 +394,10 @@
     stroke: var(--gold);
     stroke-linecap: round;
     stroke-dasharray: 46 162;
-    transform-box: fill-box;
-    transform-origin: center;
+  }
+  /* The whole ring turns (its track is a circle: it looks the same), and only while busy: a turning SVG shape is
+     repainted every frame, a turning element is the compositor's */
+  .unit[data-status="busy"] .ring {
     animation: spin 1.8s linear infinite;
   }
   @keyframes spin {

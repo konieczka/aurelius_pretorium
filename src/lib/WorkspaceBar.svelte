@@ -393,18 +393,18 @@
   }
   .awake.on :global(svg) {
     fill: color-mix(in oklch, var(--ember) 35%, transparent);
+    filter: drop-shadow(0 0 3px var(--ember-glow));
     animation: glow 3s ease-in-out infinite;
   }
-  /* Only colour and glow breathe; the shape stays put */
+  /* Only brightness breathes; the shape stays put. Opacity alone: the compositor runs it, while an animated fill or
+     filter has the page repaint every frame for as long as Stay Awake is on */
   @keyframes glow {
     0%,
     100% {
-      fill: color-mix(in oklch, var(--ember) 25%, transparent);
-      filter: drop-shadow(0 0 1px var(--ember-glow));
+      opacity: 0.7;
     }
     50% {
-      fill: color-mix(in oklch, var(--ember) 50%, transparent);
-      filter: drop-shadow(0 0 4px var(--ember-glow));
+      opacity: 1;
     }
   }
   /* The global reduced-motion rule shortens animations to 1ms, which would make an infinite one strobe */

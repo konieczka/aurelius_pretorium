@@ -392,6 +392,7 @@
     display: flex;
   }
   .agent.working :global(svg) {
+    filter: drop-shadow(0 0 3px color-mix(in oklch, var(--gold) 70%, transparent));
     animation: breathe 2.4s ease-in-out infinite;
   }
   .agent.working::after {
@@ -406,16 +407,15 @@
     background: var(--gold);
     animation: pulse 2.4s ease-in-out infinite;
   }
-  /* Only brightness and glow breathe; the shape stays put */
+  /* Only brightness breathes, the glow with it; the shape stays put. Opacity alone: the compositor runs it, while an
+     animated filter has the page repaint every frame for as long as an agent works */
   @keyframes breathe {
     0%,
     100% {
       opacity: 0.55;
-      filter: none;
     }
     50% {
       opacity: 1;
-      filter: drop-shadow(0 0 3px color-mix(in oklch, var(--gold) 70%, transparent));
     }
   }
   @keyframes pulse {
