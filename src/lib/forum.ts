@@ -1,4 +1,5 @@
 // The Forum's pure logic: what it shows, worked out from git's and the backend's answers.
+import type { Worktree } from "./gitOps";
 
 export type ForumTab = "tasks" | "reviews" | "branches";
 
@@ -15,3 +16,88 @@ export function forumProjects(folders: string[], repos: Record<string, RepoLook 
   }));
   return [...keys].map((key) => ({ key, name: key.slice(key.lastIndexOf("/") + 1) })).sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
 }
+
+/** A task, as the backend's store has it. */
+export type Task = {
+  id: number;
+  repo: string;
+  num: number;
+  title: string;
+  body: string;
+  state: "open" | "done" | "dropped";
+  branch: string | null;
+  worktree: string | null;
+  mergedSha: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type Head = { name: string; tip: string; time: number; subject: string };
+export const HEAD_FORMAT = "%(refname:short)%09%(objectname)%09%(committerdate:unix)%09%(subject)";
+
+/** `git for-each-ref --format=HEAD_FORMAT refs/heads`. */
+export function parseHeads(out: string): Head[] {
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => {
+      const [name, tip, time, ...subject] = l.split("\t");
+      return { name, tip, time: +time, subject: subject.join("\t") };
+    });
+}
+
+export type Commit = { sha: string; author: string; time: number; subject: string };
+export const COMMIT_FORMAT = "%h%x09%an%x09%ct%x09%s";
+
+/** `git log --format=COMMIT_FORMAT`. */
+export function parseCommits(out: string): Commit[] {
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => {
+      const [sha, author, time, ...subject] = l.split("\t");
+      return { sha, author, time: +time, subject: subject.join("\t") };
+    });
+}
+
+export type DiffSize = { files: number; added: number; removed: number };
+
+/** `git diff --shortstat`: " 2 files changed, 5 insertions(+), 1 deletion(-)"; empty when nothing changed. */
+export function parseShortstat(out: string): DiffSize {
+  const n = (word: string) => +(out.match(new RegExp(`(\\d+) ${word}`))?.[1] ?? 0);
+  return { files: n("files? changed"), added: n("insertions?"), removed: n("deletions?") };
+}
+
+/** A branch with work to look at. */
+export type Review = {
+  branch: string;
+  tip: string;
+  time: number;
+  subject: string;
+  worktree: string | null;
+  task: Task | null;
+  ahead: boolean; // it has commits the main branch doesn't
+  dirty: number; // uncommitted files in its worktree
+};
+
+/** What the Reviews and Branches tabs list, latest first. Reviews: a branch's work that someone is on, so it has a task or
+ * a worktree, and there's something to see. Branches: the rest that main doesn't have. Finished and dropped tasks don't
+ * hold a branch up as a review. */
+export function forumLists(heads: Head[], unmerged: Set<string>, worktrees: Worktree[], main: string | null, tasks: Task[], dirty: Record<string, number>) {
+  const reviews: Review[] = [];
+  const branches: Head[] = [];
+  for (const h of heads) {
+    if (h.name === main) continue;
+    const task = tasks.find((t) => t.branch === h.name && t.state === "open") ?? null;
+    const worktree = worktrees.find((w) => w.branch === h.name)?.path ?? task?.worktree ?? null;
+    const ahead = unmerged.has(h.name);
+    const changed = (worktree && dirty[worktree]) || 0;
+    if ((task || worktree) && (task || ahead || changed)) reviews.push({ branch: h.name, tip: h.tip, time: h.time, subject: h.subject, worktree, task, ahead, dirty: changed });
+    else if (ahead) branches.push(h);
+  }
+  const latest = (a: { time: number }, b: { time: number }) => b.time - a.time;
+  return { reviews: reviews.sort(latest), branches: branches.sort(latest) };
+}
+
+/** Lines of `git status --porcelain`, which is how many files aren't committed. */
+export const dirtyCount = (porcelain: string) => porcelain.split("\n").filter(Boolean).length;

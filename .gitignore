@@ -27,3 +27,5 @@ workplan.md
 # E2E: the fixture project's .env is test data; its SQLite file is written by e2e/services.sh
 !/e2e/fixtures/shop/.env
 /e2e/fixtures/shop/data/
+# The Forum tests' repository, made each run by e2e/forum-fixture.sh
+/e2e/fixtures/.forum/

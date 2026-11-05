@@ -1,0 +1,39 @@
+<script lang="ts">
+  // The Forum's E2E page (see e2e/README.md): the whole app, on one workspace at a real git repository
+  // (VITE_E2E_FORUM_REPO, made by e2e/forum-fixture.sh). git and the Forum's records go to the harness; there are no
+  // terminals, so those commands are recorded in `window.__e2eCalls`. Dev builds only: production renders nothing here.
+  import { onMount, type Component } from "svelte";
+
+  let App = $state<Component | null>(null);
+  onMount(async () => {
+    if (!import.meta.env.DEV) return;
+    const folder = import.meta.env.VITE_E2E_FORUM_REPO ?? "";
+    const harness = import.meta.env.VITE_E2E_HARNESS ?? "http://127.0.0.1:7811";
+    localStorage.clear();
+    const pane = { id: "p1", type: "pane", tabs: [], active: 0 };
+    const root = { id: "r1", type: "split", dir: "row", children: [pane], sizes: [1] };
+    localStorage.setItem("workspaces", JSON.stringify([{ id: "w1", name: "Harbor" }]));
+    localStorage.setItem("ws:w1", JSON.stringify({ folder, root, focused: "p1" }));
+    localStorage.setItem("win:main", JSON.stringify({ open: ["w1"], active: "w1" }));
+
+    const calls: { cmd: string; args: unknown }[] = ((window as unknown as { __e2eCalls: unknown[] }).__e2eCalls = []) as never;
+    const served = /^(git|read_file|task_[a-z_]+|repo_settings_[a-z]+)$/;
+    const { mockIPC, mockWindows } = await import("@tauri-apps/api/mocks");
+    mockWindows("main");
+    mockIPC(async (cmd, args) => {
+      if (cmd === "pty_status") return {};
+      if (!served.test(cmd)) {
+        calls.push({ cmd, args });
+        return null;
+      }
+      const r = await fetch(`${harness}/invoke/${cmd}`, { method: "POST", body: JSON.stringify(args ?? {}) });
+      const body = await r.json();
+      if (!r.ok) throw body;
+      return body;
+    });
+    // Only now: the app's modules read the workspaces, and may call Tauri, as they load.
+    App = (await import("../../+page.svelte")).default;
+  });
+</script>
+
+{#if App}<App />{/if}

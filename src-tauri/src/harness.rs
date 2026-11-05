@@ -2,7 +2,7 @@
 //! browser (Playwright can't drive the macOS webview). `POST /invoke/<command>` with the command's arguments as JSON
 //! answers with its result, or a 500 with its error. Built only with the `e2e` feature.
 
-use crate::{db, infra, Res};
+use crate::{db, forum::store, infra, Res};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -80,6 +80,30 @@ fn in_fixtures(path: &str) -> bool {
     !root.is_empty() && crate::clean_path(std::path::Path::new(path)).starts_with(&root)
 }
 
+/// What the tests' pages may ask git: reading, and nothing that writes a file or runs a program. The harness answers any
+/// page in the browser (see the CORS headers above), so `git -c alias.x=!cmd` must not get through.
+fn git_allowed(args: &[String]) -> bool {
+    const READS: &[&str] = &["for-each-ref", "worktree", "status", "merge-base", "rev-parse", "diff", "rev-list", "log", "show", "symbolic-ref", "branch"];
+    let writes = |a: &String| a.starts_with("--output") || a.starts_with("--ext-diff") || a.starts_with("--textconv") || a.starts_with("--exec");
+    let reads = match args.first().map(String::as_str) {
+        Some("worktree") => args.get(1).is_some_and(|s| s == "list"),
+        Some("branch") => args.get(1).is_some_and(|s| s == "--show-current"),
+        Some(c) => READS.contains(&c),
+        None => false,
+    };
+    reads && !args.iter().any(writes)
+}
+
+/// The Forum's records, for one harness run: nothing to clean up, and the app's own database stays out of it.
+fn forum_db() -> &'static std::sync::Mutex<rusqlite::Connection> {
+    static DB: std::sync::OnceLock<std::sync::Mutex<rusqlite::Connection>> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        let mut c = rusqlite::Connection::open_in_memory().expect("in-memory database");
+        store::migrate(&mut c).expect("the Forum's schema");
+        std::sync::Mutex::new(c)
+    })
+}
+
 async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
     let s = |k: &str| a[k].as_str().unwrap_or_default().to_string();
     let n = |k: &str| a[k].as_i64().unwrap_or_default();
@@ -108,6 +132,46 @@ async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
             json(Ok(found.into_iter().map(|f| f.filter(|f| in_fixtures(f))).collect::<Vec<_>>()))
         }
         "open_file" if in_fixtures(&s("path")) => json(crate::open_file(s("path")).await),
+        "read_file" if in_fixtures(&s("path")) => json(crate::read_file(s("path")).await),
+        "git" => {
+            let args: Vec<String> = arg(&a, "args")?;
+            if !in_fixtures(&s("cwd")) || !git_allowed(&args) {
+                let refused = format!("The e2e harness doesn't run git {args:?} in {}", s("cwd"));
+                eprintln!("e2e harness: {refused}"); // in .e2e/logs/app.log: a read the app needs would show up here
+                return Err(refused);
+            }
+            json(crate::git(s("cwd"), args).await)
+        }
+        "task_list" => json(store::task_list(&forum_db().lock().unwrap(), &s("repo"))),
         _ => Err(format!("The e2e harness doesn't serve {cmd}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::git_allowed;
+
+    fn allowed(args: &[&str]) -> bool {
+        git_allowed(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn git_answers_reads_only() {
+        assert!(allowed(&["for-each-ref", "--format=%(refname)", "refs/heads"]));
+        assert!(allowed(&["worktree", "list", "--porcelain"]));
+        assert!(allowed(&["branch", "--show-current"]));
+        assert!(allowed(&["show", "main:README.md"]));
+    }
+
+    #[test]
+    fn git_refuses_what_could_write_or_run_something() {
+        assert!(!allowed(&[]));
+        assert!(!allowed(&["-c", "alias.x=!touch /tmp/pwned", "x"]));
+        assert!(!allowed(&["commit", "-m", "x"]));
+        assert!(!allowed(&["worktree", "remove", "/r"]));
+        assert!(!allowed(&["branch", "-D", "main"]));
+        assert!(!allowed(&["diff", "--output=/tmp/pwned"]));
+        assert!(!allowed(&["diff", "--ext-diff"]));
+        assert!(!allowed(&["log", "--output=/tmp/pwned"]));
     }
 }
