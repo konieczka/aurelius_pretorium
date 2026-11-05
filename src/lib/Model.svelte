@@ -53,23 +53,33 @@
         renderer.setSize(w, h, false);
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        dirty = true;
+        wake();
       };
       const ro = new ResizeObserver(resize);
       ro.observe(host);
 
-      // Render on demand: orbiting, spinning or an animation playing.
+      // Render on demand: orbiting, spinning or an animation playing. Frames stop altogether once the model holds still
+      // (a few after the last change: the orbit's damping settles over them), and `wake` starts them again.
       let dirty = true;
       let mixer: InstanceType<typeof THREE.AnimationMixer> | null = null;
       const clock = new THREE.Clock();
       let frame = 0;
+      let still = 0;
       const loop = () => {
-        frame = requestAnimationFrame(loop);
         const dt = clock.getDelta();
         if (mixer && playing) (mixer.update(dt), (dirty = true));
-        if (controls.update(dt) || dirty) renderer.render(scene, camera), (dirty = false);
+        const moved = controls.update(dt) || dirty || controls.autoRotate;
+        if (moved) renderer.render(scene, camera), (dirty = false), (still = 0);
+        frame = moved || ++still < 30 ? requestAnimationFrame(loop) : 0;
+      };
+      const wake = () => {
+        dirty = true;
+        still = 0;
+        if (!frame) clock.getDelta(), (frame = requestAnimationFrame(loop)); // skip the time it slept
       };
       controls.addEventListener("change", () => (dirty = true));
+      controls.addEventListener("start", wake);
+      renderer.domElement.addEventListener("wheel", wake, { passive: true });
 
       cleanup = () => {
         cancelAnimationFrame(frame);
@@ -131,19 +141,19 @@
             controls.maxDistance = dist * 10;
             controls.target.set(0, 0, 0);
             camera.updateProjectionMatrix();
-            dirty = true;
+            wake();
           },
-          spin: (on) => (controls.autoRotate = on),
+          spin: (on) => ((controls.autoRotate = on), wake()),
           wire(on) {
             for (const mat of materials) mat.wireframe = on;
-            dirty = true;
+            wake();
           },
-          play: () => (clock.getDelta(), (dirty = true)), // skip the paused time
+          play: () => (clock.getDelta(), wake()), // skip the paused time
         };
         resize();
         view.reset();
         loading = false;
-        loop();
+        wake();
       } catch (e) {
         if (disposed) return;
         const msg = String(e);

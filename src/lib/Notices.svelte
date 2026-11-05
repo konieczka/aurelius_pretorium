@@ -63,7 +63,10 @@
 
   let hovered = $state(false);
   const TICK = 250;
+  // Ticks only while there's a notice: an idle window has no reason to wake four times a second
+  const any = $derived(notices.length > 0);
   $effect(() => {
+    if (!any) return;
     const t = setInterval(() => {
       for (let i = notices.length - 1; i >= 0; i--) {
         const n = notices[i];
