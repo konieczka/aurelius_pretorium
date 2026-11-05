@@ -17,17 +17,28 @@
 
   // Polls overlap (interval, focus, after an action): only the latest one started may write.
   let refreshes = 0;
-  export async function refreshInfra() {
+  let scanning = 0; // scans under way: a poll doesn't start another meanwhile
+  let filesAt = 0;
+  /** Scan again. The workspace's recipes and SQLite files (a walk of its folders) change rarely: they're read again
+   * only for another workspace, every 30s, or when `full` (the window came back, the mode was opened). */
+  export async function refreshInfra(full = true) {
+    if (!full && scanning) return;
     const seq = ++refreshes;
     const ws = app.workspace;
+    const files = full || ws !== infra.recipesFor || Date.now() - filesAt > 30_000;
+    if (files) filesAt = Date.now();
+    scanning++;
     try {
       const [s, r, f] = await Promise.all([
         invoke<Scan>("infra_scan"),
-        ws ? invoke<Recipe[]>("infra_recipes", { dir: ws }).catch(() => []) : [],
-        ws ? invoke<string[]>("db_files", { dir: ws }).catch(() => []) : [],
+        !files ? infra.recipes : ws ? invoke<Recipe[]>("infra_recipes", { dir: ws }).catch(() => []) : [],
+        !files ? infra.files : ws ? invoke<string[]>("db_files", { dir: ws }).catch(() => []) : [],
       ]);
       if (seq === refreshes) Object.assign(infra, { scan: s, recipes: r, recipesFor: ws, files: f });
-    } catch {}
+    } catch {
+    } finally {
+      scanning--;
+    }
   }
 
   /** Keeps the scan fresh: every 3s while the Servers mode is up, every 15s otherwise (its badge). ponytail: polling. */
@@ -36,10 +47,11 @@
     let ticks = 0;
     const t = setInterval(() => {
       ticks++;
-      if (document.hasFocus() && ((app.sidebar === "infra" && app.sidebarOpen) || ticks % 5 === 0)) refreshInfra();
+      if (document.hasFocus() && ((app.sidebar === "infra" && app.sidebarOpen) || ticks % 5 === 0)) refreshInfra(false);
     }, 3000);
-    window.addEventListener("focus", refreshInfra);
-    return () => (clearInterval(t), window.removeEventListener("focus", refreshInfra));
+    const back = () => refreshInfra();
+    window.addEventListener("focus", back);
+    return () => (clearInterval(t), window.removeEventListener("focus", back));
   }
 
   // Databases, caches and queues: there's no page to open on their ports.

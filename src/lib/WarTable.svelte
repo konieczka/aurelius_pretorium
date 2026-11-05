@@ -92,7 +92,7 @@
     let ticks = 0;
     const t = setInterval(() => {
       if (!document.hasFocus()) return;
-      refreshInfra();
+      refreshInfra(false);
       if (++ticks % 5 === 0) untrack(() => paths).forEach((p) => refreshRepoIfStale(p, 10_000));
       if (ticks % 20 === 0) untrack(() => (countStats(keys), readUsage()));
     }, 3000);

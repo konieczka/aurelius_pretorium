@@ -178,7 +178,7 @@
     <button class="icon-btn" class:on={infra.all} aria-pressed={infra.all} onclick={() => (infra.all = !infra.all)} title={infra.all ? "Hide the system's and apps' ports" : "Show the system's and apps' ports too"}>
       {#if infra.all}<EyeOff size={14} strokeWidth={1.5} />{:else}<Eye size={14} strokeWidth={1.5} />{/if}
     </button>
-    <button class="icon-btn" onclick={refreshInfra} title="Refresh"><RefreshCw size={14} strokeWidth={1.5} /></button>
+    <button class="icon-btn" onclick={() => refreshInfra()} title="Refresh"><RefreshCw size={14} strokeWidth={1.5} /></button>
   {/if}
 {/snippet}
 
