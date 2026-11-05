@@ -62,3 +62,12 @@ test("treeDecorations: files, folder summaries, untracked and ignored folders", 
   expect(at(".git", true).ignored).toBe(false); // only what git reports as ignored
   expect(at(".github", true).ignored).toBe(false);
 });
+
+test("treeDecorations: committed branch changes are marked, the working tree's mark wins", () => {
+  const s = parseStatus(["# branch.oid abc", "# branch.head x", "1 .M N... 100644 100644 100644 a b src/a.ts", ""].join("\0"));
+  const d = treeDecorations(s, "/r", [{ path: "src/a.ts", st: "A" }, { path: "src/b.ts", st: "A" }, { path: "lib/c.ts", st: "M" }, { path: "gone.ts", st: "D" }]);
+  expect(d.marks.get("/r/src/a.ts")).toBe("M");
+  expect(d.marks.get("/r/src/b.ts")).toBe("A");
+  expect(decoFor(d, "/r", "/r/lib", true).mark).toBe("M");
+  expect(d.marks.has("/r/gone.ts")).toBe(false);
+});

@@ -3,13 +3,13 @@
   import { Plus, ScanSearch } from "@lucide/svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import { PROVIDERS, providerName, type Provider } from "./usageStats";
-  import { app, load, runInTerminal, store } from "./state.svelte";
+  import { app, load, runInTerminal, scopeDir, store } from "./state.svelte";
   import { agentProvider, typeIntoAgent } from "./agents.svelte";
   import { git } from "./GitPanel.svelte";
   import { reviewLaunch } from "./review";
 
   // The Fleet sidebar's New Agent button: a menu of every agent, those not installed greyed out; picking one starts it
-  // in a new terminal in the sidebar's folder, in the rightmost pane. With `review`, the Review button: the agent
+  // in a new terminal in the folder the sidebar looks at, in the rightmost pane. With `review`, the Review button: the agent
   // starts out reviewing the folder's branch, and with Auto-fix on (kept between openings) goes on to fix what it found.
   type Launch = { agent: Provider; command: string | null };
 
@@ -39,9 +39,9 @@
   function start(l: Launch) {
     if (!l.command) return;
     open = false;
-    if (!review) return void runInTerminal(app.workspace, l.command, "rightmost");
+    if (!review) return void runInTerminal(scopeDir(), l.command, "rightmost");
     const r = reviewLaunch(l.agent, l.command, fix);
-    const id = runInTerminal(app.workspace, r.command, "rightmost");
+    const id = runInTerminal(scopeDir(), r.command, "rightmost");
     typeIntoAgent(id, Object.keys(agentProvider).find((c) => agentProvider[c] === l.agent)!, r.steps);
   }
 
@@ -77,9 +77,9 @@
   {#if open}
     <div class="menu glass-float" role="menu">
       {#if review}
-        <div class="head">Review <b>{git.status?.head ?? "this branch"}</b> in <b>{app.workspace.split("/").pop()}</b></div>
+        <div class="head">Review <b>{git.status?.head ?? "this branch"}</b> in <b>{(git.root || scopeDir()).split("/").pop()}</b></div>
       {:else}
-        <div class="head">Start an agent in <b>{app.workspace.split("/").pop()}</b></div>
+        <div class="head">Start an agent in <b>{(git.root || scopeDir()).split("/").pop()}</b></div>
       {/if}
       {#each items as l, i (l.agent)}
         <button class="item" class:sel={i === sel} role="menuitem" disabled={!l.command} onmouseenter={() => l.command && (sel = i)} onclick={() => start(l)} title={l.command ? `Runs ${l.command}` : undefined}>

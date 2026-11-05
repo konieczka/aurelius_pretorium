@@ -100,7 +100,7 @@
   });
   $effect(() => void countStats(keys));
   $effect(() => void readUsage());
-  const tokens = $derived(tokensByProject(usage.rows ?? [], keys, rangeStart(1)));
+  const tokens = $derived(tokensByProject(usage.rows ?? [], keys, rangeStart(1), (cwd) => app.repos[cwd]?.main || undefined));
 
   const info = $derived({ stats: statsOf, tokens, branch: (k: string) => app.repos[k]?.branch ?? "" });
 

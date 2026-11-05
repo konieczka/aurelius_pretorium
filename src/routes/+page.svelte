@@ -1,7 +1,7 @@
 <script lang="ts">
   import "../app.css";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { ArrowDown, ArrowUp, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, FilePlus, Files, GitBranch, FolderOpen, FolderPlus, FolderRoot, RefreshCw, Rows2, Server, Columns2, UnfoldHorizontal } from "@lucide/svelte";
+  import { ArrowDown, ArrowUp, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, FilePlus, Files, FolderGit2, GitBranch, FolderOpen, FolderPlus, FolderRoot, RefreshCw, Rows2, Server, Columns2, UnfoldHorizontal } from "@lucide/svelte";
   import { zoom } from "$lib/zoom";
   import Node from "$lib/Node.svelte";
   import StatusBar from "$lib/StatusBar.svelte";
@@ -14,7 +14,8 @@
   import { initWorkspaces, save } from "$lib/workspaces.svelte";
   import { initUpdates } from "$lib/updates";
   import { shells, watchAgents } from "$lib/agents.svelte";
-  import GitPanel, { changeCount, git, pull, push, refreshGit, watchGit } from "$lib/GitPanel.svelte";
+  import GitPanel, { branchName, changeCount, git, pull, push, refreshGit, watchGit } from "$lib/GitPanel.svelte";
+  import { pickScope } from "$lib/gitActions";
   import { saveEditor } from "$lib/Editor.svelte";
   import { browserGo, focusAddress } from "$lib/Browser.svelte";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -36,7 +37,7 @@
   import { closeDock, closeWar, toggleWar, war } from "$lib/warView.svelte";
   import { closeSettings, settings, toggleSettings } from "$lib/settingsView.svelte";
   import {
-    app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, openWorkspace, splitFocused, startCreate, toggleFleet, toggleSidebar,
+    app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, openWorkspace, refreshRepo, repoKey, scopeDir, setScope, splitFocused, startCreate, toggleFleet, toggleSidebar,
     isShown, showMode, sidebarModes, toggleSidebarRows, toggleUnfold, type SidebarMode,
   } from "$lib/state.svelte";
 
@@ -53,8 +54,20 @@
   $effect(save);
   $effect(watchAgents);
   $effect(watchInfra);
+  // Git and the tree look at the scope (a worktree, or a branch): the workspace folder unless one was picked.
   $effect(() => {
-    if (app.workspace) return watchGit();
+    void app.scopeRef;
+    if (scopeDir()) return watchGit();
+  });
+  // "Follow the focused terminal": the scope is the repo the terminal in front is in (an agent's worktree, say).
+  $effect(() => {
+    if (!app.scopeFollow) return;
+    const t = activeTab();
+    const key = t && repoKey(t);
+    if (!key) return;
+    const root = app.repos[key]?.root;
+    if (root) root !== scopeDir() && setScope(root);
+    else refreshRepo(key);
   });
 
   // Agents that need you: asking something, or done (or rang) out of sight. Every shell, wherever its tab is.
@@ -90,7 +103,7 @@
       const act =
         k === "z" ? undoTree :
         k === "backspace" ? deleteSelected :
-        k === "v" ? () => paste(app.selectedDir || app.workspace) :
+        k === "v" ? () => paste(app.selectedDir || scopeDir()) :
         p ? () => clipFile(p, k === "x") : null;
       if (!act) return;
       e.preventDefault();
@@ -148,8 +161,10 @@
 
 {#snippet actions(m: SidebarMode)}
   {#if m === "files"}
-    <button class="icon-btn" onclick={() => startCreate("file")} title="New file"><FilePlus size={14} strokeWidth={1.5} /></button>
-    <button class="icon-btn" onclick={() => startCreate("dir")} title="New folder"><FolderPlus size={14} strokeWidth={1.5} /></button>
+    {#if !app.scopeRef}
+      <button class="icon-btn" onclick={() => startCreate("file")} title="New file"><FilePlus size={14} strokeWidth={1.5} /></button>
+      <button class="icon-btn" onclick={() => startCreate("dir")} title="New folder"><FolderPlus size={14} strokeWidth={1.5} /></button>
+    {/if}
     <button class="icon-btn" onclick={() => app.treeVersion++} title="Refresh"><RefreshCw size={14} strokeWidth={1.5} /></button>
     <button class="icon-btn" onclick={() => (app.expanded = {})} title="Collapse all folders"><ChevronsDownUp size={14} strokeWidth={1.5} /></button>
   {:else if m === "fleet"}
@@ -172,15 +187,15 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="tree"
-      class:drop={app.dropDir === app.workspace}
-      onclick={(e) => e.target === e.currentTarget && (app.selectedDir = app.workspace)}
-      oncontextmenu={(e) => treeMenu(e, app.workspace, true)}
+      class:drop={app.dropDir === scopeDir()}
+      onclick={(e) => e.target === e.currentTarget && (app.selectedDir = scopeDir())}
+      oncontextmenu={(e) => treeMenu(e, scopeDir(), true)}
       onkeydown={() => {}}
-      ondragover={(e) => treeDragOver(e, app.workspace)}
+      ondragover={(e) => !app.scopeRef && treeDragOver(e, scopeDir())}
       ondragleave={(e) => !e.currentTarget.contains(e.relatedTarget as Element | null) && (app.dropDir = "")}
-      ondrop={(e) => treeDrop(e, app.workspace)}
+      ondrop={(e) => !app.scopeRef && treeDrop(e, scopeDir())}
     >
-      {#key app.workspace}<FileTree path={app.workspace} />{/key}
+      {#key `${scopeDir()}\0${app.scopeRef}`}<FileTree path={scopeDir()} />{/key}
     </div>
   {:else if m === "git"}
     <div class="tree"><GitPanel /></div>
@@ -208,6 +223,15 @@
           <UnfoldHorizontal size={14} strokeWidth={1.5} />
         </button>
       </header>
+      {#if git.root && (isShown("files") || isShown("git"))}
+        <!-- What Files and Source Control look at: a worktree or branch of this project, not just the workspace folder -->
+        <button class="scope" class:away={app.scope || app.scopeRef} onclick={pickScope} title="{app.scopeRef ? `${app.scopeRef}: no worktree, read-only` : git.root} (click to look at another worktree or branch)">
+          <FolderGit2 size={13} strokeWidth={1.5} />
+          <span class="name">{app.scopeRef ? app.scopeRef : `${git.root.slice(git.root.lastIndexOf("/") + 1)} · ${branchName()}`}</span>
+          {#if app.scopeRef}<span class="tag">read-only</span>{:else if app.scopeFollow}<span class="tag">follows terminal</span>{/if}
+          <ChevronsUpDown size={12} strokeWidth={1.5} />
+        </button>
+      {/if}
       <div class="toolbar">
         <div class="modes" role="tablist">
           <button class="icon-btn mode" class:on={isShown("fleet")} role="tab" aria-selected={isShown("fleet")} onclick={(e) => showMode("fleet", e.metaKey)} title="Fleet: every agent, in every workspace (⇧⌘J; ⌘-click to show it beside the others)">
@@ -217,7 +241,7 @@
           <button class="icon-btn mode" class:on={isShown("files")} role="tab" aria-selected={isShown("files")} onclick={(e) => showMode("files", e.metaKey)} title="Files (⇧⌘E)"><Files size={15} strokeWidth={1.5} /></button>
           <button class="icon-btn mode" class:on={isShown("git")} role="tab" aria-selected={isShown("git")} onclick={(e) => showMode("git", e.metaKey)} title="Source Control (⇧⌘G)">
             <GitBranch size={15} strokeWidth={1.5} />
-            {#if changeCount()}<span class="badge">{changeCount()}</span>{/if}
+            {#if changeCount() && !app.scopeRef}<span class="badge">{changeCount()}</span>{/if}
           </button>
           <button class="icon-btn mode" class:on={isShown("infra")} role="tab" aria-selected={isShown("infra")} onclick={(e) => showMode("infra", e.metaKey)} title="Servers: dev servers, databases and containers on this Mac">
             <Server size={15} strokeWidth={1.5} />
@@ -398,6 +422,50 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* Which worktree or branch Files and Source Control show; gold once it isn't the workspace's own folder */
+  .scope {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    width: calc(var(--sidebar-width) - 20px);
+    height: 26px;
+    margin: 0 10px 6px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    cursor: pointer;
+    transition: background-color var(--dur-quick) var(--ease-standard);
+  }
+  .scope:hover {
+    background: var(--hover);
+  }
+  .scope.away {
+    color: var(--gold);
+    background: color-mix(in oklch, var(--gold) 9%, transparent);
+  }
+  .scope > :global(svg) {
+    flex: none;
+  }
+  .scope .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scope .tag {
+    flex: none;
+    padding: 0 6px;
+    border-radius: 9999px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-size: 10.5px;
   }
   /* Unfolded: a column per view (or a row each), a hairline apart */
   .sections {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { blockedByChanges, defaultBranch, mergeArgs, parseStashes, parseWorktrees, pushRejected, rewrittenOnly } from "./gitOps";
+import { blockedByChanges, defaultBranch, mergeArgs, parseNameStatus, parseStashes, parseWorktrees, pushRejected, rewrittenOnly } from "./gitOps";
 
 describe("gitOps", () => {
   test("worktrees: main first, branch / detached / bare", () => {
@@ -44,5 +44,14 @@ describe("gitOps", () => {
     expect(mergeArgs("no-ff", "x")).toEqual(["merge", "--no-ff", "--no-edit", "x"]);
     expect(mergeArgs("squash", "x")).toEqual(["merge", "--squash", "x"]);
     expect(mergeArgs("rebase", "x")).toEqual(["merge", "--ff-only", "--no-edit", "x"]);
+  });
+
+  test("name-status: plain changes and renames", () => {
+    expect(parseNameStatus("M\tsrc/a.ts\nA\tb.ts\nR087\told.ts\tnew.ts\n")).toEqual([
+      { st: "M", path: "src/a.ts", orig: undefined },
+      { st: "A", path: "b.ts", orig: undefined },
+      { st: "R", path: "new.ts", orig: "old.ts" },
+    ]);
+    expect(parseNameStatus("")).toEqual([]);
   });
 });

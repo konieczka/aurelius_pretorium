@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { ArrowUpRight, GitBranch, MessageCircleQuestion, ShieldQuestion, X } from "@lucide/svelte";
+  import { ArrowUpRight, GitCompare, GitBranch, MessageCircleQuestion, ShieldQuestion, X } from "@lucide/svelte";
   import { agentProvider } from "./agents.svelte";
   import { fmtSpan, type Row, type Status } from "./fleet";
-  import { app } from "./state.svelte";
+  import { app, reviewFolder } from "./state.svelte";
   import { providerName } from "./usageStats";
   import { nameOf, ownerWindow, showTab } from "./workspaces.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
@@ -64,6 +64,7 @@
         <div class="who"><div class="name"><b>Terminal closed</b></div></div>
       {/if}
       <div class="acts">
+        {#if row}<button type="button" class="icon-btn" onclick={() => reviewFolder(row.cwd)} title="Review its changes: Source Control shows its worktree" aria-label="Review its changes"><GitCompare size={15} strokeWidth={1.5} /></button>{/if}
         {#if row?.ws}<button type="button" class="icon-btn" onclick={goTo} title="Open in its workspace" aria-label="Open in its workspace"><ArrowUpRight size={15} strokeWidth={1.5} /></button>{/if}
         <button type="button" class="icon-btn" onclick={closeDock} title="Close the side terminal (⌘W)" aria-label="Close the side terminal"><X size={15} strokeWidth={1.5} /></button>
       </div>

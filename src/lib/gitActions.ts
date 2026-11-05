@@ -5,10 +5,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { askAgent, branchName, Cancelled, fail, fetch, git, op, publish, push, pushed, pushForce, run } from "./GitPanel.svelte";
 import { pick, prompt, type Item } from "./QuickPick.svelte";
-import { app, copyText, forgetFolder, openDiff, openWorkspace } from "./state.svelte";
+import { app, copyText, forgetFolder, openDiff, openWorkspace, scopeDir, setScope, setScopeFollow } from "./state.svelte";
 import { shells, type Shell } from "./agents.svelte";
 import { popupMenu, sep, type MenuEntry } from "./contextMenu";
-import { blockedByChanges, branchTasks, commitTasks, conflictPrompt, defaultBranch, finishStrategies, historyPrompt, mergeArgs, parseWorktrees, strategies, type MergeStrategy } from "./gitOps";
+import { blockedByChanges, branchTasks, commitTasks, conflictPrompt, defaultBranch, finishStrategies, historyPrompt, mergeArgs, parseNameStatus, parseWorktrees, strategies, type MergeStrategy } from "./gitOps";
 import type { Commit } from "./graph";
 
 const runIn = (cwd: string, args: string[]) => invoke<string>("git", { cwd, args });
@@ -16,8 +16,8 @@ const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);
 const short = (h: string) => (/^[0-9a-f]{40}$/.test(h) ? h.slice(0, 7) : h);
 const under = (p: string, dir: string) => p === dir || p.startsWith(dir + "/");
 
-/** Each worktree is its own workspace (own layout); the one we leave keeps running in the background. */
-const goTo = (path: string) => openWorkspace(path);
+/** Look at another worktree: Files and Source Control show it, the workspace's layout and terminals stay as they are. */
+const goTo = (path: string) => setScope(path);
 
 export const worktrees = () => runIn(git.root, ["worktree", "list", "--porcelain"]).then(parseWorktrees, () => []);
 
@@ -120,7 +120,7 @@ export async function checkout(name: string, remote = false) {
   const mine = list.find((r) => !r.remote && r.name === local);
   if (mine?.wt === git.root) return;
   if (mine?.wt) {
-    if (await ask(`"${local}" is checked out in the worktree at ${mine.wt}. Open that worktree?`)) goTo(mine.wt);
+    if (await ask(`"${local}" is checked out in the worktree at ${mine.wt}. Look at that worktree?`)) goTo(mine.wt);
     return;
   }
   await guarded("Switching branches", mine || !remote ? ["switch", local] : ["switch", "-c", local, "--track", name]);
@@ -131,23 +131,56 @@ async function createBranch(at: string) {
   if (name) await guarded("Switching branches", ["switch", "-c", name, ...(at === "HEAD" ? [] : [at])]);
 }
 
-export async function switchWorktree() {
-  const wts = await worktrees();
-  const v = await pick("Select a worktree to open", [
-    { label: "+ Create new worktree…", value: "\0new" },
-    ...wts.map((w, i) => ({ label: base(w.path), detail: `${w.branch} · ${w.path}`, hint: w.path === git.root ? "current" : i === 0 ? "main" : "", value: w.path })),
-  ]);
-  if (!v || v === git.root) return;
-  if (v !== "\0new") return goTo(v);
-  const name = await prompt("Branch for the new worktree (existing or new)");
+/** A worktree for branch `name` (made if new) beside the main one: <main>-<branch>. Offers to look at it. */
+export async function addWorktree(name: string, wts?: Awaited<ReturnType<typeof worktrees>>) {
+  wts ??= await worktrees();
   if (!name || !wts.length) return;
-  // Sibling of the main worktree: <main>-<branch>
   const path = `${wts[0].path}-${name.replace(/[^\w.-]+/g, "-")}`;
   const exists = await run(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]).then(() => true, () => false);
-  if (await op(exists ? ["worktree", "add", path, name] : ["worktree", "add", "-b", name, path])) {
-    if (await ask(`Worktree created at ${path}. Open it now?`)) goTo(path);
+  const local = !exists && (await run(["rev-parse", "--verify", "--quiet", `refs/remotes/${name}`]).then(() => true, () => false));
+  const args = exists ? ["worktree", "add", path, name] : local ? ["worktree", "add", "--track", "-b", name.slice(name.indexOf("/") + 1), path, name] : ["worktree", "add", "-b", name, path];
+  if (await op(args)) {
+    if (await ask(`Worktree created at ${path}. Look at it now?`)) goTo(path);
   }
 }
+
+/** Agents (and which) in checkout `dir`, by the checkout their folder is in, when known. */
+const agentsIn = (dir: string) =>
+  [...new Set(Object.values(shells.all).filter((s) => s.agent && (app.repos[s.cwd]?.root ? app.repos[s.cwd].root === dir : under(s.cwd, dir))).map((s) => s.agent))];
+
+/** What Files and Source Control look at: any worktree of this repo (agents' ones are marked), a branch that has no
+ * worktree (read-only, from its commits), or the workspace folder again. */
+export async function pickScope() {
+  if (!git.root) return void (await message("This folder is not a git repository."));
+  const [wts, list] = await Promise.all([worktrees(), refs()]);
+  const inWt = new Set(wts.map((w) => w.branch));
+  const locals = new Set(list.filter((r) => !r.remote).map((r) => r.name));
+  const loose = list.filter((r) => !inWt.has(r.name) && !(r.remote && locals.has(r.name.slice(r.name.indexOf("/") + 1))));
+  const here = app.scopeRef ? "" : git.root;
+  const items: Item[] = [
+    { label: "+ Create new worktree…", value: "\0new" },
+    { label: "Follow the focused terminal", detail: "Files and Source Control show the checkout of the terminal you're in", hint: app.scopeFollow ? "on" : "off", value: "\0follow" },
+    ...wts.map((w, i) => {
+      const who = agentsIn(w.path);
+      return { label: base(w.path), detail: `${w.branch} · ${w.path}`, hint: [w.path === here ? "viewing" : i === 0 ? "main" : "", ...who].filter(Boolean).join(" · "), value: `wt:${w.path}` };
+    }),
+    ...loose.map((r) => ({ label: r.name, detail: `${r.sha} · ${r.subject}`, hint: r.name === app.scopeRef ? "viewing" : "no worktree · read-only", value: `ref:${r.name}` })),
+  ];
+  if (app.scope) items.push({ label: `Open ${base(scopeDir())} as its own workspace`, detail: "its own layout and terminals", value: "\0ws" });
+  if (app.scope || app.scopeRef) items.push({ label: `Back to ${base(app.workspace)}`, detail: app.workspace, value: "\0home" });
+  const v = await pick("Look at a worktree or branch", items);
+  if (!v) return;
+  if (v === "\0new") return addWorktree((await prompt("Branch for the new worktree (existing or new)")) ?? "", wts);
+  if (v === "\0follow") return setScopeFollow(!app.scopeFollow);
+  if (v === "\0ws") return openWorkspace(scopeDir());
+  if (v === "\0home") return setScope("");
+  if (v.startsWith("ref:")) return setScopeFollow(false), setScope(git.root, v.slice(4));
+  setScopeFollow(false); // picking one by hand
+  setScope(v.slice(3));
+}
+
+/** The status bar's worktree button. */
+export const switchWorktree = pickScope;
 
 // Merging and rebasing
 
@@ -202,7 +235,7 @@ async function mergeAcross(from: string, into: string, s: MergeStrategy, msg = "
     if (wt === git.root || !(await inProgress(wt))) throw e; // here: the banner and conflict choices take over
     const files = (await runIn(wt, ["diff", "--name-only", "--diff-filter=U"]).catch(() => "")).split("\n").filter(Boolean);
     const v = await pick(`Merging ${from} into ${into} stopped on conflicts in ${base(wt)}`, [
-      { label: `Open ${base(wt)}`, detail: "resolve them there: its Git panel shows the merge", value: "open" },
+      { label: `Look at ${base(wt)}`, detail: "resolve them there: its Git panel shows the merge", value: "open" },
       { label: "Resolve them with an agent", detail: `opens a terminal in ${base(wt)}`, value: "agent" },
       { label: "Abort the merge", detail: `puts ${into} back as it was`, value: "abort" },
     ]);
@@ -326,13 +359,7 @@ async function renameBranch(name: string) {
 export async function compare(from: string, to: string) {
   try {
     const [mb, tip, count] = (await Promise.all([run(["merge-base", from, to]), run(["rev-parse", to]), run(["rev-list", "--count", `${from}..${to}`])])).map((s) => s.trim());
-    const files = (await run(["diff", "--name-status", "-M", mb, tip]))
-      .split("\n")
-      .filter(Boolean)
-      .map((l) => {
-        const [st, a, b] = l.split("\t");
-        return { st: st[0], path: b ?? a, orig: b ? a : undefined };
-      });
+    const files = parseNameStatus(await run(["diff", "--name-status", "-M", mb, tip]));
     const name = to === "HEAD" ? branchName() : short(to);
     if (!files.length) return void (await message(`${name} has no changes that aren't on ${from === "HEAD" ? branchName() : short(from)}.`));
     const v = await pick(

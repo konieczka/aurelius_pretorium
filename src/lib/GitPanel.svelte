@@ -1,15 +1,17 @@
 <script module lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { ask, message } from "@tauri-apps/plugin-dialog";
-  import { app, openDiff, openFile, refreshRepo, repoKey, runInTerminal } from "./state.svelte";
+  import { app, openDiff, openFile, refreshRepo, repoKey, runInTerminal, scopeDir, setScope } from "./state.svelte";
   import * as L from "./layout";
   import { pick, prompt } from "./QuickPick.svelte";
   import { changes, conflicts, emptyDeco, parseStatus, staged, treeDecorations, type GitFile, type GitStatus } from "./gitStatus";
-  import { conflictPrompt, pushRejected, rewrittenOnly } from "./gitOps";
+  import { conflictPrompt, pushRejected, rewrittenOnly, type BranchChanges } from "./gitOps";
+  import { branchChanges } from "./gitBranch";
 
   export const git = $state({
-    root: "", // repo toplevel ("" = workspace is not in a repo)
+    root: "", // repo toplevel of the scope ("" = it is not in a repo)
     status: null as GitStatus | null,
+    branch: null as BranchChanges | null, // what the checked-out branch added since it split off main
     deco: emptyDeco(), // file tree colors / letters / muted ignored entries
     busy: "", // label of the running remote op (pull/push/sync)
     loaded: false,
@@ -21,18 +23,21 @@
   /** Thrown by a step the user backed out of: `op` ends quietly. */
   export class Cancelled extends Error {}
   let lastRaw = "";
+  let lastBranch = ""; // repo + commit the branch changes were last read for
+  let polls = 0;
 
-  export const run = (args: string[]) => invoke<string>("git", { cwd: git.root || app.workspace, args });
+  export const run = (args: string[]) => invoke<string>("git", { cwd: git.root || scopeDir(), args });
   export const fail = (e: unknown) => message(String(e), { kind: "error" });
   export const noHead = () => git.status?.oid === "(initial)";
   export const branchName = () => (git.status?.head === "(detached)" ? git.status.oid.slice(0, 7) : (git.status?.head ?? ""));
   export const changeCount = () => (git.status ? git.status.files.length : 0);
 
-  /** Keeps status fresh (badge + panel). ponytail: polling, not a file watcher; fine for one repo. */
+  /** Keeps the scope's status fresh (badge + panel). ponytail: polling, not a file watcher; fine for the one checkout in view. */
   export function watchGit() {
-    // New workspace: forget the last one's repo, so nothing (a quick branch switch) runs against it meanwhile.
-    Object.assign(git, { root: "", status: null, deco: emptyDeco(), loaded: false, op: "", opInfo: "" });
+    // New scope: forget the last one's repo, so nothing (a quick branch switch) runs against it meanwhile.
+    Object.assign(git, { root: "", status: null, branch: null, deco: emptyDeco(), loaded: false, op: "", opInfo: "", draft: "", amend: null });
     lastRaw = "";
+    lastBranch = "";
     refreshGit();
     const t = setInterval(() => document.hasFocus() && refreshGit(), 3000);
     window.addEventListener("focus", refreshGit);
@@ -44,10 +49,10 @@
   let refreshes = 0;
 
   export async function refreshGit() {
-    const ws = app.workspace;
+    const ws = scopeDir();
     if (!ws) return;
     const seq = ++refreshes;
-    const stale = () => seq !== refreshes || ws !== app.workspace;
+    const stale = () => seq !== refreshes || ws !== scopeDir();
     try {
       const [root, gitDir] = (await invoke<string>("git", { cwd: ws, args: ["rev-parse", "--show-toplevel", "--absolute-git-dir"] })).trim().split("\n");
       const raw = await invoke<string>("git", { cwd: root, args: ["status", "--porcelain=v2", "-z", "--branch", "--ignored=matching", "--untracked-files=all"] });
@@ -56,10 +61,24 @@
       git.root = root;
       git.status = parseStatus(raw);
       [git.op, git.opInfo] = op;
+      // The branch's own work vs main: read again when its commit moves (and now and then, as main moves too).
+      const key = `${root}\0${git.status.oid}\0${git.status.head}`;
+      if (key !== lastBranch || ++polls % 10 === 0) {
+        lastBranch = key;
+        const b = git.status.head === "(detached)" || git.status.oid === "(initial)" ? null : await branchChanges(root, "HEAD");
+        if (stale()) return;
+        const sig = (c: BranchChanges | null) => (c ? c.tip + c.mb : "");
+        const moved = sig(b) !== sig(git.branch);
+        git.branch = b;
+        if (moved) {
+          git.deco = treeDecorations(git.status, root, b?.files);
+          app.treeVersion++;
+        }
+      }
       // Status changed (e.g. an agent edited files): open diffs refetch, the tree picks up new files and recolors.
       if (raw !== lastRaw) {
         lastRaw = raw;
-        git.deco = treeDecorations(git.status, root);
+        git.deco = treeDecorations(git.status, root, git.branch?.files);
         app.gitVersion++;
         app.treeVersion++;
       }
@@ -67,6 +86,8 @@
       if (stale()) return;
       git.root = "";
       git.status = null;
+      git.branch = null;
+      lastBranch = "";
       if (lastRaw) (lastRaw = ""), (git.deco = emptyDeco());
     }
     git.loaded = true;
@@ -258,6 +279,11 @@
     });
   }
 
+  /** A file the branch changed since it split off main: its diff against that point. */
+  export function openBranchFile(b: BranchChanges, f: { path: string; orig?: string }, root = git.root) {
+    openDiff(`${root}/${f.path}`, false, f.orig, b.tip, b.mb, root);
+  }
+
   function open(f: GitFile, isStaged: boolean) {
     const abs = `${git.root}/${f.path}`;
     if (f.kind === "conflict") openFile(abs); // conflict markers are best seen in the editor
@@ -270,6 +296,7 @@
   import { letter } from "./gitStatus";
   import GitGraph from "./GitGraph.svelte";
   import GitStashes from "./GitStashes.svelte";
+  import GitRefView from "./GitRefView.svelte";
   import { currentMenu } from "./gitActions";
 
   let closed = $state<Record<string, boolean>>({});
@@ -284,6 +311,9 @@
       : [],
   );
 
+  const bch = $derived(git.branch);
+  const letters = ["M", "A", "D", "R", "C", "U"];
+  const bletter = (st: string) => (letters.includes(st) ? st : "M");
   const name = (p: string) => p.slice(p.lastIndexOf("/") + 1);
   const dir = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf("/")));
   async function doCommit() {
@@ -292,12 +322,19 @@
   const cancelAmend = () => ((git.draft = ""), (git.amend = null));
 </script>
 
-{#if !git.loaded}
+{#if app.scopeRef}
+  <GitRefView />
+{:else if !git.loaded}
   <div class="empty">Loading…</div>
 {:else if !git.root || !s}
   <div class="empty">
-    <p>The workspace folder is not a git repository.</p>
-    <button class="primary" onclick={() => op(async () => invoke("git", { cwd: app.workspace, args: ["init"] }))}>Initialize Repository</button>
+    {#if app.scope}
+      <p>{app.scope.slice(app.scope.lastIndexOf("/") + 1)} is gone, or isn't a git repository.</p>
+      <button class="primary" onclick={() => setScope("")}>Back to {app.workspace.slice(app.workspace.lastIndexOf("/") + 1)}</button>
+    {:else}
+      <p>The workspace folder is not a git repository.</p>
+      <button class="primary" onclick={() => op(async () => invoke("git", { cwd: app.workspace, args: ["init"] }))}>Initialize Repository</button>
+    {/if}
   </div>
 {:else}
   <div class="panel">
@@ -337,8 +374,27 @@
       </div>
     {/if}
 
+    {#if bch}
+      <div class="section">
+        <button class="shead" onclick={() => (closed.branch = !closed.branch)} title="What {branchName()} changed since it split off {bch.base}: {bch.commits} commit{bch.commits === 1 ? '' : 's'}">
+          <span class="chev" class:open={!closed.branch}><ChevronRight size={12} strokeWidth={1.5} /></span>
+          <span class="stitle">Branch changes · vs {bch.base}</span>
+          <span class="count">{bch.files.length}</span>
+        </button>
+        {#if !closed.branch}
+          {#each bch.files as f (f.path)}
+            {@const l = bletter(f.st)}
+            <button class="row" title={f.orig ? `${f.orig} → ${f.path}` : f.path} onclick={() => openBranchFile(bch, f)}>
+              <span class="name">{name(f.path)}</span>
+              <span class="dir">{dir(f.path)}</span>
+              <span class="letter {l}">{l}</span>
+            </button>
+          {/each}
+        {/if}
+      </div>
+    {/if}
     {#if !groups.length}
-      <div class="clean">No changes</div>
+      <div class="clean">{bch ? "No uncommitted changes" : "No changes"}</div>
     {/if}
     {#each groups as g (g.key)}
       <div class="section">

@@ -7,7 +7,8 @@
   import { agentProvider, shells } from "./agents.svelte";
   import { byProject, fleetRows, fmtSpan, STATUSES, type Row, type Status } from "./fleet";
   import { providerName } from "./usageStats";
-  import { app, ownerOf, refreshRepo } from "./state.svelte";
+  import { app, ownerOf, refreshRepo, reviewFolder } from "./state.svelte";
+  import { popupMenu } from "./contextMenu";
   import { nameOf, ownerWindow, showTab, tabsIn, ws } from "./workspaces.svelte";
 
   // The sidebar's Fleet mode: every coding agent, in every workspace and window, by project.
@@ -27,6 +28,14 @@
   const groups = $derived(byProject(rows, projectOf));
   const count = (s: Status) => rows.filter((r) => r.status === s).length;
   const tally = (rs: Row[]) => STATUSES.map((s) => [s, rs.filter((r) => r.status === s).length] as const).filter(([, n]) => n);
+
+  async function rowMenu(e: MouseEvent, r: Row) {
+    e.preventDefault();
+    await popupMenu([
+      ...(r.ws ? [{ text: "Go to Terminal", action: () => showTab(r.ws!, r.id) }] : []),
+      { text: "Review Changes", action: () => reviewFolder(r.cwd) },
+    ]);
+  }
 
   const heading: Record<Status, string> = { attention: "Needs you", busy: "Working", idle: "Idle", asleep: "Not started" };
 
@@ -100,7 +109,8 @@
           {@const a = waitsFor(r)}
           {@const repo = app.repos[r.cwd]}
           <!-- The whole row jumps to the terminal: a button laid over it, under the End button -->
-          <div class="row {r.status}" class:prompt={r.asking} title={hint(r)}>
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="row {r.status}" class:prompt={r.asking} title={hint(r)} oncontextmenu={(e) => rowMenu(e, r)}>
             {#if r.ws}<button class="main" onclick={() => r.ws && showTab(r.ws, r.id)} aria-label="Go to {n.title} in {w.text}"></button>{/if}
             <span class="mark">
               {#if agentProvider[r.agent]}<ProviderIcon provider={agentProvider[r.agent]} size={13} />{/if}

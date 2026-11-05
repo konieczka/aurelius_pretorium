@@ -33,7 +33,8 @@
 
 <script lang="ts">
   import { ChevronDown, ChevronUp } from "@lucide/svelte";
-  let { path, staged, orig, ref, base }: { path: string; staged: boolean; orig?: string; ref?: string; base?: string } = $props();
+  let { path, staged, orig, ref, base, root }: { path: string; staged: boolean; orig?: string; ref?: string; base?: string; root?: string } = $props();
+  const snapshot = $derived(!!ref && base === ref); // a file at a branch's tip, shown read-only: nothing to compare
   let el: HTMLDivElement;
   let note = $state("");
   let scroll = -1; // kept across refetches; -1 = first open (jump to the first change)
@@ -44,8 +45,10 @@
 
   $effect(() => {
     void app.gitVersion; // refetch after saves and git operations
-    const dir = path.slice(0, path.lastIndexOf("/"));
-    const rel = "./" + path.slice(dir.length + 1); // `:./x` resolves relative to cwd; `orig` is repo-root relative
+    // With `root`, git runs there and paths are relative to it (the file's folder may not exist on disk); else it runs in
+    // the file's folder, where `:./x` resolves relative to cwd.
+    const dir = root ?? path.slice(0, path.lastIndexOf("/"));
+    const rel = root ? path.slice(root.length + 1) : "./" + path.slice(dir.length + 1); // `orig` is repo-root relative
     let dead = false;
     (async () => {
       // Compare: base -> ref. Commit: ref^ -> ref. Staged: HEAD -> index. Unstaged: index -> working tree.
@@ -56,7 +59,7 @@
           : await Promise.all([show(dir, `:${rel}`), invoke<string>("read_file", { path }).catch(() => "")]);
       if (dead) return;
       if (a.includes("\0") || b.includes("\0")) return void (note = "Binary file");
-      note = a === b ? "No changes" : "";
+      note = snapshot ? "" : a === b ? "No changes" : "";
       const lang = await languageFor(path);
       if (dead) return;
       view = new EditorView({
@@ -93,7 +96,9 @@
 </script>
 
 <div class="diff selectable" bind:this={el}>
-  {#if note}
+  {#if snapshot}
+    <div class="note selectable">Read-only · {ref?.replace(/^refs\/(heads|remotes)\//, "")}</div>
+  {:else if note}
     <div class="note selectable">{note}</div>
   {:else if total}
     <div class="nav">

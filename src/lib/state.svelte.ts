@@ -31,7 +31,10 @@ export type SidebarMode = "files" | "git" | "fleet" | "infra";
 const sidebarOrder: SidebarMode[] = ["fleet", "files", "git", "infra"];
 
 export const app = $state({
-  workspace: "", // folder shown in the sidebar; new terminals start here
+  workspace: "", // the workspace's own folder: its name in the sidebar, and where Git and the tree look unless a scope says otherwise
+  scope: "", // folder (a worktree, usually) the Files and Source Control views show; "" = the workspace folder
+  scopeRef: "", // a branch with no worktree, shown read-only from its commits; scope is then any checkout of the repo
+  scopeFollow: load<boolean>("scopeFollow", false), // the scope follows the repo of the focused terminal
   root: L.rootWith(L.pane()),
   minimized: [] as L.Minimized[], // terminal tabs parked in the status bar, oldest first
   recent: load<string[]>("recent", []), // opened folders, most recent first
@@ -57,6 +60,35 @@ export const app = $state({
   gitVersion: 0, // bumped on save / git ops: diff views refetch
   treeFocused: false, // last interaction was in the sidebar: ⌘Z / ⌘⌫ go to the tree, not the editor/terminal
 });
+
+/** The folder Files and Source Control show, and new terminals start in. */
+export const scopeDir = () => app.scope || app.workspace;
+/** Look at another worktree (or, with `ref`, at a branch that has none) without leaving the workspace: its layout, tabs
+ * and terminals stay as they are. */
+export function setScope(dir: string, ref = "") {
+  const was = scopeDir();
+  app.scope = dir === app.workspace ? "" : dir;
+  app.scopeRef = ref;
+  if (scopeDir() !== was) {
+    app.selectedDir = scopeDir();
+    app.selectedPath = "";
+    app.creating = null;
+    app.expanded = {};
+  }
+  app.treeVersion++;
+}
+/** Review what an agent did: the sidebar's Source Control shows the checkout `folder` is in (its worktree). */
+export async function reviewFolder(folder: string) {
+  await refreshRepo(folder);
+  setScopeFollow(false);
+  setScope(app.repos[folder]?.root || folder);
+  showMode("git", false, true);
+  if (!app.sidebarOpen) toggleSidebar();
+}
+export function setScopeFollow(on: boolean) {
+  app.scopeFollow = on;
+  store.set("scopeFollow", String(on));
+}
 
 const under = (p: string, root: string) => p === root || p.startsWith(root + "/");
 /** The opened folder a path belongs to (deepest match); if none, the path itself for a folder, else its parent dir. */
@@ -162,7 +194,7 @@ export function toggleFleet() {
 /** Share the workspace's space evenly between its panes. */
 export const arrangePanes = () => L.equalize(app.root);
 
-const term = (): L.Tab => ({ id: L.uid(), kind: "term", cwd: app.workspace });
+const term = (): L.Tab => ({ id: L.uid(), kind: "term", cwd: scopeDir() });
 
 // Re-read before changing: another window may have opened or forgotten a folder since this one loaded the list.
 const recentList = () => load<string[]>("recent", app.recent);
@@ -177,6 +209,8 @@ export const forgetFolder = (path: string) => setRecent(recentList().filter((r) 
 /** Show `path` in the sidebar. Open tabs are untouched. */
 export function openWorkspace(path: string) {
   app.workspace = path;
+  app.scope = "";
+  app.scopeRef = "";
   setRecent([path, ...recentList().filter((r) => r !== path)].slice(0, 15));
   app.selectedDir = path;
   app.creating = null;
@@ -292,13 +326,15 @@ export function openFileBeside(path: string, beside: string, source = false): st
   return t.id;
 }
 
-/** Diff tab: staged = index vs HEAD, else working tree vs index; with `ref`, that commit's change. */
-export function openDiff(path: string, staged: boolean, orig?: string, ref?: string, base?: string) {
+/** Diff tab: staged = index vs HEAD, else working tree vs index; with `ref`, that commit's change; with `base` = `ref`,
+ * the file as it is at `ref` (read-only, nothing to compare). `root`: the checkout git runs in, for a file that only
+ * exists on `ref` (its folder may not be on disk). */
+export function openDiff(path: string, staged: boolean, orig?: string, ref?: string, base?: string, root?: string) {
   closeViews();
-  const existing = L.panes(app.root).flatMap((p) => p.tabs).find((t) => t.kind === "diff" && t.path === path && t.staged === staged && t.ref === ref && t.base === base);
+  const existing = L.panes(app.root).flatMap((p) => p.tabs).find((t) => t.kind === "diff" && t.path === path && t.staged === staged && t.ref === ref && t.base === base && t.root === root);
   if (existing) return activate(existing.id);
   const p = focusedPane();
-  p.tabs.push({ id: L.uid(), kind: "diff", path, staged, orig, ref, base });
+  p.tabs.push({ id: L.uid(), kind: "diff", path, staged, orig, ref, base, root });
   p.active = p.tabs.length - 1;
 }
 
@@ -368,7 +404,7 @@ const parent = (path: string) => path.slice(0, path.lastIndexOf("/"));
 const fail = (e: unknown) => message(String(e), { kind: "error" });
 
 export function startCreate(kind: "file" | "dir") {
-  const dir = app.selectedDir || app.workspace;
+  const dir = app.selectedDir || scopeDir();
   app.expanded[dir] = true;
   app.creating = { dir, kind };
 }
@@ -547,7 +583,7 @@ export const copyText = (text: string) => navigator.clipboard.writeText(text).th
 
 export async function deleteSelected() {
   const path = app.selectedPath;
-  if (!path || path === app.workspace) return;
+  if (!path || path === scopeDir()) return;
   const held = await softDelete(path);
   if (held) record({ kind: "delete", path, held });
 }

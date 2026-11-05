@@ -31,6 +31,12 @@ test("tokens count where their session ran, worktrees included", () => {
   expect(t.get("/w/app/vendor/lib")).toEqual({ month: 3, today: 3 }); // the deepest project wins
 });
 
+test("a worktree's tokens go to its main checkout when git says where it is, wherever the folder is", () => {
+  const u = (cwd: string, total: number): UsageRow => ({ provider: "claude", model: "m", session: "s", cwd, hour: 100, uncached: 0, cached: 0, output: 0, total });
+  const t = tokensByProject([u("/elsewhere/feature", 4), u("/w/app/src", 1), u("/elsewhere/other", 9)], ["/w/app"], 50, (cwd) => (cwd === "/elsewhere/feature" ? "/w/app" : cwd === "/elsewhere/other" ? "/not/a/project" : undefined));
+  expect(t.get("/w/app")).toEqual({ month: 5, today: 5 });
+});
+
 test("language shares keep the top ones and fold the rest into Other", () => {
   const s = { lines: 100, files: 3, commits7d: 0, langs: [{ name: "TypeScript", lines: 60 }, { name: "Other", lines: 25 }, { name: "CSS", lines: 15 }] };
   expect(langShares(s)).toEqual([{ name: "TypeScript", share: 0.6 }, { name: "CSS", share: 0.15 }, { name: "Other", share: 0.25 }]);

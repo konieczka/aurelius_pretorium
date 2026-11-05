@@ -4,8 +4,8 @@
   import { message } from "@tauri-apps/plugin-dialog";
   import { popupMenu, sep } from "./contextMenu";
   import {
-    addFiles, app, clipboardFiles, clipFile, copyText, deleteSelected, droppedPaths, finishCreate, finishRename, markDragTarget, moveInto, openFile,
-    paste, startCreate, takeDragTarget,
+    addFiles, app, clipboardFiles, clipFile, copyText, deleteSelected, droppedPaths, finishCreate, finishRename, markDragTarget, moveInto, openDiff, openFile,
+    paste, scopeDir, startCreate, takeDragTarget,
   } from "./state.svelte";
 
   // Drag and drop onto folder `dir` (a row, or the sidebar's empty space for the root): a tree entry moves there,
@@ -46,7 +46,8 @@
     ev.preventDefault();
     ev.stopPropagation();
     const dir = isDir ? path : path.slice(0, path.lastIndexOf("/"));
-    const root = path === app.workspace;
+    if (app.scopeRef) return; // a branch's files, read-only
+    const root = path === scopeDir();
     app.selectedDir = dir;
     app.selectedPath = root ? "" : path;
     const canPaste = (await clipboardFiles()).length > 0;
@@ -64,7 +65,7 @@
       { text: "Paste", accelerator: "CmdOrCtrl+V", enabled: canPaste, action: () => paste(dir) },
       sep,
       { text: "Copy Path", action: () => copyText(path) },
-      { text: "Copy Relative Path", action: () => copyText(path.slice(app.workspace.length + 1) || ".") },
+      { text: "Copy Relative Path", action: () => copyText(path.slice(scopeDir().length + 1) || ".") },
       ...(root ? [] : [
         sep,
         { text: "Rename…", action: () => (app.renaming = path) },
@@ -82,13 +83,29 @@
   import { fileIcon, folderIcon } from "./fileIcons";
 
   type Entry = { name: string; is_dir: boolean };
+  const noMark = { mark: undefined, ignored: false };
   const markTitle = { M: "Modified", A: "Added", U: "Untracked", R: "Renamed", D: "Deleted", C: "Conflict" };
   let { path, depth = 0 }: { path: string; depth?: number } = $props();
   let entries = $state<Entry[]>([]);
 
+  // With a scope ref, the folder isn't on disk: its entries come from the branch's commit (`path` is where it would be).
+  const ref = $derived(app.scopeRef);
+
   $effect(() => {
     void app.treeVersion; // refresh button bumps this
-    invoke<Entry[]>("list_dir", { path }).then((e) => (entries = e), () => (entries = []));
+    if (!ref) return void invoke<Entry[]>("list_dir", { path }).then((e) => (entries = e), () => (entries = []));
+    const repo = scopeDir();
+    const rel = path.slice(repo.length + 1);
+    let dead = false;
+    invoke<string>("git", { cwd: repo, args: ["ls-tree", "-z", rel ? `${ref}:${rel}` : ref] }).then(
+      (out) => {
+        // "<mode> <type> <sha>\t<name>", folders (and submodules, which can't be opened) first, like list_dir
+        const all = out.split("\0").filter(Boolean).map((l) => ({ name: l.slice(l.indexOf("\t") + 1), is_dir: l.split(" ")[1] === "tree" }));
+        if (!dead) entries = all.sort((a, b) => +b.is_dir - +a.is_dir || a.name.localeCompare(b.name));
+      },
+      () => !dead && (entries = []),
+    );
+    return () => (dead = true);
   });
 
 </script>
@@ -146,7 +163,7 @@
         />
       </div>
     {:else}
-      {@const d = decoFor(git.deco, git.root, full, e.is_dir)}
+      {@const d = ref ? noMark : decoFor(git.deco, git.root, full, e.is_dir)}
       <button
         class="row"
         class:ignored={d.ignored}
@@ -155,16 +172,17 @@
         class:cut={app.cut === full}
         class:drop={e.is_dir && app.dropDir === full}
         title={full}
-        draggable="true"
-        ondragstart={(ev) => ev.dataTransfer?.setData("text/x-path", full)}
+        draggable={!ref}
+        ondragstart={(ev) => (ref ? ev.preventDefault() : ev.dataTransfer?.setData("text/x-path", full))}
         ondragend={() => (app.dropDir = "")}
-        ondragover={(ev) => treeDragOver(ev, dir)}
-        ondrop={(ev) => treeDrop(ev, dir)}
+        ondragover={(ev) => !ref && treeDragOver(ev, dir)}
+        ondrop={(ev) => !ref && treeDrop(ev, dir)}
         oncontextmenu={(ev) => treeMenu(ev, full, e.is_dir)}
         onclick={() => {
           app.selectedDir = dir;
           app.selectedPath = full;
           if (e.is_dir) app.expanded[full] = !app.expanded[full];
+          else if (ref) openDiff(full, false, undefined, ref, ref, scopeDir()); // the file as the branch has it
           else openFile(full);
         }}
       >

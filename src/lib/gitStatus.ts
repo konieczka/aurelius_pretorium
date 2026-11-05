@@ -58,18 +58,20 @@ function markOf(f: GitFile): Mark {
   return c === "A" || c === "D" || c === "R" ? c : "M";
 }
 
-export function treeDecorations(s: GitStatus, root: string): TreeDeco {
+/** `branch`: files the branch changed since it split off main, committed already; they're marked too (a file that's also
+ * changed in the working tree keeps that mark). Deleted ones aren't in the tree to mark. */
+export function treeDecorations(s: GitStatus, root: string, branch: { path: string; st: string }[] = []): TreeDeco {
   const d = emptyDeco();
   const abs = (p: string) => `${root}/${p.replace(/\/$/, "")}`;
-  for (const f of s.files) {
-    const path = abs(f.path);
-    const m = markOf(f);
+  const mark = (path: string, m: Mark) => {
     d.marks.set(path, m);
     for (let dir = path.slice(0, path.lastIndexOf("/")); dir.length > root.length; dir = dir.slice(0, dir.lastIndexOf("/"))) {
       const old = d.dirs.get(dir);
       if (!old || rank[m] > rank[old]) d.dirs.set(dir, dirMark(m));
     }
-  }
+  };
+  for (const f of branch) if (f.st !== "D") mark(abs(f.path), f.st === "A" || f.st === "R" ? f.st : "M");
+  for (const f of s.files) mark(abs(f.path), markOf(f));
   for (const p of s.ignored) d.ignored.add(abs(p));
   return d;
 }

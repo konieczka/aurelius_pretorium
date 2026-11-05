@@ -108,3 +108,18 @@ export const commitTasks = (hash: string, subject: string): HistoryTask[] => {
     { label: "Drop this commit", task: `Remove ${c} from the history, resolving any conflicts this causes in later commits so they keep their intent.` },
   ];
 };
+
+export type NameStatus = { st: string; path: string; orig?: string };
+/** `git diff --name-status -M`: one entry per changed file; a rename carries the path it came from. */
+export function parseNameStatus(out: string): NameStatus[] {
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => {
+      const [st, a, b] = l.split("\t");
+      return { st: st[0], path: b ?? a, orig: b ? a : undefined };
+    });
+}
+
+/** A branch's own work: what it changed since it split off the main branch. */
+export type BranchChanges = { base: string; mb: string; tip: string; commits: number; files: NameStatus[] };

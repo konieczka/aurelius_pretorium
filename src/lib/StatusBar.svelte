@@ -22,8 +22,12 @@
 </script>
 
 <footer>
-  {#if git.root && s}
-    <button onclick={switchWorktree} title="Worktree: {git.root} (click to switch or create)">
+  {#if app.scopeRef}
+    <button onclick={switchWorktree} title="Looking at {app.scopeRef}, a branch with no worktree (click to look at another)">
+      <GitBranch size={13} strokeWidth={1.5} />{app.scopeRef}<span class="op">read-only</span>
+    </button>
+  {:else if git.root && s}
+    <button onclick={switchWorktree} title="Worktree: {git.root} (click to look at another, or create one)">
       <FolderGit2 size={13} strokeWidth={1.5} />{folder}
     </button>
     <button class="glass" onclick={switchBranch} oncontextmenu={(e) => (e.preventDefault(), currentMenu())} title="Branch{s.upstream ? ` (tracking ${s.upstream})` : ''} (click to switch or create, right-click for merge, rebase, stash…)">

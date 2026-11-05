@@ -95,15 +95,17 @@ function within(cwd: string, key: string) {
   return cwd === key || cwd.startsWith(key + "/") || cwd.startsWith(key + "-");
 }
 
-/** Tokens of the last 30 days and of today, by project: each session counts where it ran (the deepest project that
- * holds its folder). Sessions whose logs don't say where they ran count nowhere. */
-export function tokensByProject(rows: UsageRow[], keys: string[], dayStart: number): Map<string, Tokens> {
+/** Tokens of the last 30 days and of today, by project: each session counts where it ran (a worktree under its main
+ * checkout, as `mainOf` says; else the deepest project that holds its folder). Sessions whose logs don't say where they ran count nowhere. */
+export function tokensByProject(rows: UsageRow[], keys: string[], dayStart: number, mainOf: (cwd: string) => string | undefined = () => undefined): Map<string, Tokens> {
   const out = new Map<string, Tokens>(keys.map((k) => [k, { month: 0, today: 0 }]));
   const deepest = [...keys].sort((a, b) => b.length - a.length);
   const owner = new Map<string, string | undefined>();
   for (const r of rows) {
     if (!r.cwd) continue;
-    if (!owner.has(r.cwd)) owner.set(r.cwd, deepest.find((k) => within(r.cwd, k)));
+    // The checkout's own main (git knows it) when that's a project; else by where the folder is
+    const main = mainOf(r.cwd);
+    if (!owner.has(r.cwd)) owner.set(r.cwd, (main && keys.includes(main) ? main : undefined) ?? deepest.find((k) => within(r.cwd, k)));
     const k = owner.get(r.cwd);
     if (!k) continue;
     const t = out.get(k)!;
