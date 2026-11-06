@@ -11,16 +11,6 @@ import type { ForumTab, Run } from "./forum";
 // is the branch whose review page is open, if any.
 export const forum = $state({ open: false, repo: "", tab: "reviews" as ForumTab, review: "", docked: null as { run: Run; label: string } | null });
 
-/** Hidden until the whole loop works: dev builds, or localStorage's `forum` set by hand. */
-export const forumEnabled = (() => {
-  if (import.meta.env.DEV) return true;
-  try {
-    return localStorage.getItem("forum") !== null;
-  } catch {
-    return false;
-  }
-})();
-
 export function toggleForum() {
   forum.open = !forum.open;
   if (forum.open) (closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeWar());
