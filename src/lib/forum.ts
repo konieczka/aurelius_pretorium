@@ -141,6 +141,60 @@ export function feedbackText(comments: Pick<Comment, "path" | "line" | "lineText
   return `Review comments on your work. Address each one, then commit:\n\n${items.join("\n\n")}`;
 }
 
+/** One go of one of a repo's checks on a branch, as the backend's store has it. */
+export type Check = {
+  id: number;
+  repo: string;
+  branch: string;
+  name: string;
+  tipSha: string;
+  clean: boolean; // nothing was uncommitted when it ran
+  status: "running" | "passed" | "failed" | "cancelled" | "interrupted";
+  exitCode: number | null;
+  logPath: string | null;
+  startedAt: number;
+  endedAt: number | null;
+};
+
+export const checkLines = "test: bun test\nlint: bun run lint";
+
+/** The Configure box's text: a check a line, "name: command". */
+export function parseCheckLines(text: string) {
+  const seen = new Set<string>();
+  return text.split("\n").flatMap((line) => {
+    const i = line.indexOf(":");
+    const name = line.slice(0, Math.max(i, 0)).trim();
+    const command = line.slice(i + 1).trim();
+    if (i < 1 || !name || !command || seen.has(name)) return [];
+    seen.add(name);
+    return [{ name, command }];
+  });
+}
+export const formatCheckLines = (checks: { name: string; command: string }[]) => checks.map((c) => `${c.name}: ${c.command}`).join("\n");
+
+export type CheckRowState = "not-run" | "running" | "passed" | "failed" | "stale" | "stopped";
+
+/** How a check stands for the work as it is now. A result counts only for what it tested: it's stale once the branch has
+ * moved on, or if the work had (or has) anything uncommitted, which it couldn't vouch for. */
+export function checkState(check: Check | undefined, tip: string, dirty: number): CheckRowState {
+  if (!check) return "not-run";
+  if (check.status === "running") return "running";
+  if (check.status === "cancelled" || check.status === "interrupted") return "stopped";
+  if (check.tipSha !== tip || !check.clean || dirty > 0) return "stale";
+  return check.status;
+}
+
+const CHECK_LABELS: Record<CheckRowState, string> = { "not-run": "Not run", running: "Running", passed: "Passed", failed: "Failed", stale: "Out of date", stopped: "Stopped" };
+
+/** The repo's checks, with how each stands on this branch. A check that was since removed from the repo's isn't listed. */
+export function checkRows(configured: { name: string; command: string }[], checks: Check[], tip: string, dirty: number) {
+  return configured.map((c) => {
+    const check = checks.find((k) => k.name === c.name);
+    const state = checkState(check, tip, dirty);
+    return { ...c, check, state, label: CHECK_LABELS[state] };
+  });
+}
+
 export type Head = { name: string; tip: string; time: number; subject: string };
 export const HEAD_FORMAT = "%(refname:short)%09%(objectname)%09%(committerdate:unix)%09%(subject)";
 

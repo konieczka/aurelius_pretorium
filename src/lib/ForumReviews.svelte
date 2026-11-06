@@ -15,7 +15,7 @@
   <ul>
     {#each data.reviews as r (r.branch)}
       {@const size = data.sizes[r.branch]}
-      <li>
+      <li data-branch={r.branch}>
         <button type="button" onclick={() => openReview(r.branch)}>
           <span class="glyph"><GitPullRequest size={15} strokeWidth={1.5} /></span>
           <span class="main">

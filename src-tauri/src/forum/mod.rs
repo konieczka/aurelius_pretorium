@@ -10,14 +10,19 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::status::{Presence, RunEnd, RunEvent, RunTrack};
 use crate::{blocking, err, Res};
 
+pub mod checks;
 pub mod gitops;
 pub mod store;
+
+/// Shared: a check's thread keeps it to record how the check ended.
+pub type Shared = Arc<Forum>;
 
 pub struct Forum {
     db: Mutex<Res<Connection>>, // or why it couldn't be opened: that disables the Forum, not the app
     dir: PathBuf,
     repos: Mutex<HashMap<String, Arc<Mutex<()>>>>, // one change to a repo at a time, whichever window asks
     tracks: Mutex<HashMap<String, (i64, RunTrack)>>, // live runs, by shell id
+    running: Mutex<HashMap<i64, i32>>,               // checks going, by id: their process group
 }
 
 pub fn now_ms() -> i64 {
@@ -47,7 +52,7 @@ pub struct Started {
 impl Forum {
     /// A Forum over `db`, keeping its files in `dir`.
     pub fn new(db: Res<Connection>, dir: PathBuf) -> Forum {
-        Forum { db: Mutex::new(db), dir, repos: Default::default(), tracks: Default::default() }
+        Forum { db: Mutex::new(db), dir, repos: Default::default(), tracks: Default::default(), running: Default::default() }
     }
 
     pub fn db<T>(&self, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
@@ -117,6 +122,14 @@ impl Forum {
         Ok(path)
     }
 
+    /// Commit what's left uncommitted on `branch`, in its worktree.
+    pub fn commit_remaining(&self, repo: &str, branch: &str, message: &str) -> Res<String> {
+        let lock = self.repo_lock(repo);
+        let _one_at_a_time = lock.lock().unwrap();
+        let worktree = gitops::worktree_of(repo, branch)?.ok_or_else(|| format!("{branch} has no worktree"))?;
+        gitops::commit_all(&worktree, message)
+    }
+
     /// Advance every live run with how its shell is now; returns what happened, for `record`. Whichever window's poll this
     /// is, it's one step, under one lock.
     pub fn observe(&self, now: Instant, presence: impl Fn(&str) -> Presence) -> Vec<(i64, RunEvent)> {
@@ -154,7 +167,7 @@ fn end_reason(why: RunEnd) -> &'static str {
 }
 
 /// Open the database and close the runs that the last quit cut off.
-pub fn init(app: &AppHandle) -> Forum {
+pub fn init(app: &AppHandle) -> Shared {
     let dir = app.path().app_data_dir().map_err(err);
     let conn = dir.as_ref().map_err(String::clone).and_then(|dir| {
         std::fs::create_dir_all(dir).map_err(err)?;
@@ -165,19 +178,19 @@ pub fn init(app: &AppHandle) -> Forum {
     if let Err(e) = &conn {
         eprintln!("forum: {e}");
     }
-    Forum::new(conn, dir.unwrap_or_default())
+    Arc::new(Forum::new(conn, dir.unwrap_or_default()))
 }
 
 /// `pty_status`'s poll: move the live runs along, and write down what happened off the main path.
 pub fn on_poll(app: &AppHandle, now: Instant, presence: impl Fn(&str) -> Presence) {
-    let Some(forum) = app.try_state::<Forum>() else { return };
+    let Some(forum) = app.try_state::<Shared>() else { return };
     let events = forum.observe(now, presence);
     if events.is_empty() {
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(e) = app.state::<Forum>().record(&events, now_ms()) {
+        if let Err(e) = app.state::<Shared>().record(&events, now_ms()) {
             eprintln!("forum: {e}");
         }
         let _ = app.emit("tasks-changed", ());
@@ -185,12 +198,12 @@ pub fn on_poll(app: &AppHandle, now: Instant, presence: impl Fn(&str) -> Presenc
 }
 
 /// Run `f` with the Forum, off the main thread.
-async fn with<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&Forum) -> Res<T> + Send + 'static) -> Res<T> {
-    blocking(move || f(&app.state::<Forum>())).await
+async fn with<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&Shared) -> Res<T> + Send + 'static) -> Res<T> {
+    blocking(move || f(&app.state::<Shared>())).await
 }
 
 /// `with`, for a change: every window hears about it.
-async fn change<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&Forum) -> Res<T> + Send + 'static) -> Res<T> {
+async fn change<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&Shared) -> Res<T> + Send + 'static) -> Res<T> {
     let out = with(app.clone(), f).await?;
     let _ = app.emit("tasks-changed", ());
     Ok(out)
@@ -270,6 +283,46 @@ pub async fn comment_mark_sent(app: AppHandle, ids: Vec<i64>) -> Res<()> {
 }
 
 #[tauri::command]
+pub async fn check_run(app: AppHandle, repo: String, branch: String, name: String) -> Res<store::Check> {
+    let done = app.clone();
+    change(app, move |f| {
+        f.run_check(&repo, &branch, &name, move || {
+            let _ = done.emit("tasks-changed", ());
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn check_cancel(app: AppHandle, id: i64) -> Res<()> {
+    with(app, move |f| {
+        f.cancel_check(id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn check_list(app: AppHandle, repo: String, branch: String) -> Res<Vec<store::Check>> {
+    with(app, move |f| f.db(|c| store::check_list(c, &repo, &branch))).await
+}
+
+#[tauri::command]
+pub async fn check_latest(app: AppHandle, repo: String) -> Res<Vec<store::Check>> {
+    with(app, move |f| f.db(|c| store::check_latest(c, &repo))).await
+}
+
+#[tauri::command]
+pub async fn check_log(app: AppHandle, id: i64) -> Res<String> {
+    with(app, move |f| f.check_log(id)).await
+}
+
+#[tauri::command]
+pub async fn commit_remaining(app: AppHandle, repo: String, branch: String, message: String) -> Res<String> {
+    change(app, move |f| f.commit_remaining(&repo, &branch, &message)).await
+}
+
+#[tauri::command]
 pub async fn repo_settings_get(app: AppHandle, repo: String) -> Res<store::RepoSettings> {
     with(app, move |f| f.db(|c| store::settings_get(c, &repo))).await
 }
@@ -280,18 +333,18 @@ pub async fn repo_settings_set(app: AppHandle, repo: String, settings: store::Re
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::process::Command;
     use std::time::Duration;
 
-    struct Fixture {
-        forum: Forum,
+    pub(super) struct Fixture {
+        pub(super) forum: Shared,
         dir: PathBuf,
-        repo: String,
+        pub(super) repo: String,
     }
     impl Fixture {
-        fn new(name: &str) -> Fixture {
+        pub(super) fn new(name: &str) -> Fixture {
             let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("forum-run-{}-{name}", std::process::id()));
             let repo = dir.join("repo");
             std::fs::create_dir_all(&repo).unwrap();
@@ -300,12 +353,12 @@ mod tests {
             }
             let mut conn = Connection::open_in_memory().unwrap();
             store::migrate(&mut conn).unwrap();
-            Fixture { forum: Forum::new(Ok(conn), dir.join("data")), repo: repo.to_str().unwrap().to_string(), dir }
+            Fixture { forum: Arc::new(Forum::new(Ok(conn), dir.join("data"))), repo: repo.to_str().unwrap().to_string(), dir }
         }
-        fn task(&self, title: &str) -> store::Task {
+        pub(super) fn task(&self, title: &str) -> store::Task {
             self.forum.db(|c| store::task_create(c, &self.repo, title, "", 1)).unwrap()
         }
-        fn start(&self, id: i64, shell: &str) -> Res<Started> {
+        pub(super) fn start(&self, id: i64, shell: &str) -> Res<Started> {
             self.forum.start_run(StartRun { task_id: Some(id), branch: None, repo: self.repo.clone(), base: "main".into(), agent: "claude".into(), shell_id: shell.into(), prompt: "Do it".into() }, 5)
         }
     }

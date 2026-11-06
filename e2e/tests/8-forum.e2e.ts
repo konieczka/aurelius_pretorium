@@ -221,3 +221,45 @@ test("a comment on a line stays, and goes to the agent on its branch", async ({ 
   await lastTyped(browser, "And add a test");
   await lastTyped(browser, "\x1b[201~");
 });
+
+const check = (browser: Browser, name: string, more: string) => browser.locator(`.checks li[data-check="${name}"] ${more}`);
+
+test("checks say whether they vouch for the work as it is; committing the rest makes them out of date", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  await browser.locator(`.forum li[data-branch="agent/T-1-auth"] button`).tap(); // with its uncommitted file
+  await expect(browser.locator(".review h2")).toHaveText("agent/T-1-auth");
+  await browser.locator(".tabs [role=tab]").filter({ hasText: "Checks" }).tap();
+
+  await screen.getByRole("button", "Configure").tap();
+  await screen.getByLabel("Checks").fill("hello: echo checked\nbad: false\nslow: sleep 60");
+  await screen.getByRole("button", "Save checks").tap();
+  await expect(check(browser, "hello", "[data-state]")).toHaveText("Not run");
+
+  // With a file uncommitted, even a pass doesn't count
+  await browser.locator(`.checks li[data-check="hello"] button`).filter({ hasText: "Run" }).tap();
+  await expect(check(browser, "hello", "[data-state]")).toHaveText("Out of date");
+  await browser.locator(`.checks li[data-check="hello"] button`).filter({ hasText: "Output" }).tap();
+  await expect(check(browser, "hello", ".log")).toContainText("checked");
+
+  // Commit it: the new commit has nothing on it yet, so that result still doesn't count, until it's run again
+  await browser.locator(".review .title button").filter({ hasText: "Commit remaining" }).tap();
+  await browser.locator(".box input").fill("Keep the notes");
+  await browser.keyboard.press("Enter");
+  await expect(browser.locator(".review .title button").filter({ hasText: "Commit remaining" })).toHaveCount(0);
+  await expect(check(browser, "hello", "[data-state]")).toHaveText("Out of date");
+  await browser.locator(`.checks li[data-check="hello"] button`).filter({ hasText: "Run" }).tap();
+  await expect(check(browser, "hello", "[data-state]")).toHaveText("Passed");
+
+  await browser.locator(`.checks li[data-check="bad"] button`).filter({ hasText: "Run" }).tap();
+  await expect(check(browser, "bad", "[data-state]")).toHaveText("Failed");
+
+  // One that runs long can be stopped
+  await browser.locator(`.checks li[data-check="slow"] button`).filter({ hasText: "Run" }).tap();
+  await expect(check(browser, "slow", "[data-state]")).toHaveText("Running");
+  await browser.locator(`.checks li[data-check="slow"] button`).filter({ hasText: "Stop" }).tap();
+  await expect(check(browser, "slow", "[data-state]")).toHaveText("Stopped");
+
+  // The commit is on the branch
+  await browser.locator(".tabs [role=tab]").filter({ hasText: "Commits" }).tap();
+  await expect(browser.locator(".review .commits")).toContainText("Keep the notes");
+});

@@ -1216,6 +1216,9 @@ fn allow_asset(app: AppHandle, path: String) -> Res<()> {
 #[tauri::command]
 async fn quit(app: AppHandle, ptys: State<'_, Ptys>, restart: Option<bool>) -> Res<()> {
     let sessions: Vec<Session> = ptys.sessions.lock().unwrap().drain().map(|(_, s)| s).collect();
+    if let Some(forum) = app.try_state::<forum::Shared>() {
+        forum.stop_all_checks();
+    }
     blocking(move || {
         for t in sessions.into_iter().map(|s| std::thread::spawn(move || hang_up(s))).collect::<Vec<_>>() {
             let _ = t.join();
@@ -1340,7 +1343,7 @@ pub fn run() {
             follow_cursor, mouse_down, pty_open, pty_write, pty_resize, pty_kill, pty_status, list_dir, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
             web::web_show, web::web_hide, web::web_close, web::web_hide_all, web::web_navigate, web::web_go, web::web_reload, web::web_stop, web::web_focus, web::web_focused,
             logins::web_login_answer, logins::web_login_fill, logins::web_login_forget,
-            forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::repo_settings_get, forum::repo_settings_set
+            forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::repo_settings_get, forum::repo_settings_set
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

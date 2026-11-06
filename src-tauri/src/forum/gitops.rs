@@ -56,6 +56,26 @@ pub fn branch_exists(repo: &str, branch: &str) -> bool {
     git_sync(repo, &strs(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])).is_ok()
 }
 
+/// Where `branch` is checked out, if it is, and that folder is still there.
+pub fn worktree_of(repo: &str, branch: &str) -> Res<Option<String>> {
+    Ok(worktrees(repo)?.into_iter().find(|(p, b)| b == branch && Path::new(p).is_dir()).map(|(p, _)| p))
+}
+
+/// Commit everything uncommitted in `worktree` (what .gitignore lets through), and say the new commit. Hooks run, as they
+/// would for a commit by hand.
+pub fn commit_all(worktree: &str, message: &str) -> Res<String> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err("A commit needs a message".into());
+    }
+    git_sync(worktree, &strs(&["add", "-A"]))?;
+    if git_sync(worktree, &strs(&["status", "--porcelain"]))?.trim().is_empty() {
+        return Err("There's nothing to commit".into());
+    }
+    git_sync(worktree, &strs(&["commit", "-m", message]))?;
+    Ok(git_sync(worktree, &strs(&["rev-parse", "HEAD"]))?.trim().to_string())
+}
+
 /// Make sure `branch` is checked out in a worktree, and say where: wherever it already is, else a new one at `path`, on
 /// the branch if it exists, else a new branch from `base`. Never touches a folder that's already there.
 pub fn ensure_worktree(repo: &str, branch: &str, path: &str, base: &str) -> Res<String> {
@@ -102,6 +122,10 @@ mod tests {
             std::fs::create_dir_all(&main).unwrap();
             let r = Repo { main: main.to_str().unwrap().to_string(), dir };
             r.run(&["init", "-q", "-b", "main"]);
+            // What `commit_all` commits as: it goes by the repo's config, not the flags these tests' own commits use
+            r.run(&["config", "user.name", "T"]);
+            r.run(&["config", "user.email", "t@example.invalid"]);
+            r.run(&["config", "commit.gpgsign", "false"]);
             std::fs::write(main.join("a.txt"), "a\n").unwrap();
             r.run(&["add", "a.txt"]);
             r.run(&["commit", "-q", "-m", "first"]);
@@ -138,6 +162,41 @@ mod tests {
     #[test]
     fn names_follow_the_git_panels_rule() {
         assert_eq!(names("/dev/app", 7, "Fix it"), ("agent/T-7-fix-it".to_string(), "/dev/app-agent-T-7-fix-it".to_string()));
+    }
+
+    #[test]
+    fn committing_what_remains_takes_everything_but_ignored_files() {
+        let r = Repo::new();
+        let path = r.path("wt");
+        ensure_worktree(&r.main, "b", &path, "main").unwrap();
+        let dir = Path::new(&path);
+        std::fs::write(dir.join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(dir.join("ignored.txt"), "no\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "yes\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        let sha = commit_all(&path, "  Finish it  ").unwrap();
+        assert_eq!(run_in(&path, &["rev-parse", "HEAD"]), sha);
+        assert_eq!(run_in(&path, &["log", "-1", "--format=%s"]), "Finish it");
+        assert_eq!(run_in(&path, &["status", "--porcelain"]), "");
+        assert_eq!(run_in(&path, &["show", "--name-only", "--format=", "HEAD"]).lines().collect::<Vec<_>>(), [".gitignore", "a.txt", "new.txt"]);
+        assert!(dir.join("ignored.txt").exists());
+    }
+
+    #[test]
+    fn a_commit_needs_a_message_and_something_to_commit() {
+        let r = Repo::new();
+        std::fs::write(Path::new(&r.main).join("x.txt"), "x\n").unwrap();
+        assert!(commit_all(&r.main, "  ").unwrap_err().contains("message"));
+        commit_all(&r.main, "Add x").unwrap();
+        assert!(commit_all(&r.main, "Again").unwrap_err().contains("nothing to commit"));
+    }
+
+    #[test]
+    fn a_branch_with_no_worktree_has_none_to_find() {
+        let r = Repo::new();
+        r.run(&["branch", "loose"]);
+        assert_eq!(worktree_of(&r.main, "loose").unwrap(), None);
+        assert_eq!(worktree_of(&r.main, "main").unwrap().as_deref(), Some(r.main.as_str()));
     }
 
     #[test]

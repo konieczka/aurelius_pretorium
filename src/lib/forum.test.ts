@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dirtyCount, feedbackText, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Comment, type Head, type Run, type Task } from "./forum";
+import { checkRows, checkState, dirtyCount, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
 
 test("a project is a repo's main checkout, however many of its worktrees are open", () => {
   const repos = {
@@ -136,4 +136,36 @@ test("an agent is told where each comment is, quoting the line in case numbers m
 test("only comments not yet sent or resolved are still to send", () => {
   const c = (id: number, sentAt: number | null, resolvedAt: number | null) => ({ id, sentAt, resolvedAt }) as Comment;
   expect(unsentComments([c(1, null, null), c(2, 5, null), c(3, null, 5)]).map((x) => x.id)).toEqual([1]);
+});
+
+const check = (more: Partial<Check> = {}): Check => ({ id: 1, repo: "/r", branch: "b", name: "test", tipSha: "tip", clean: true, status: "passed", exitCode: 0, logPath: null, startedAt: 1, endedAt: 2, ...more });
+
+test("a check's result counts only for what it tested", () => {
+  expect(checkState(undefined, "tip", 0)).toBe("not-run");
+  expect(checkState(check(), "tip", 0)).toBe("passed");
+  expect(checkState(check({ status: "failed" }), "tip", 0)).toBe("failed");
+  expect(checkState(check(), "moved", 0)).toBe("stale"); // the branch moved on
+  expect(checkState(check({ clean: false }), "tip", 0)).toBe("stale"); // it ran with uncommitted work
+  expect(checkState(check(), "tip", 2)).toBe("stale"); // there's uncommitted work now
+  expect(checkState(check({ status: "failed" }), "moved", 0)).toBe("stale"); // a failure too: it may be fixed
+});
+
+test("a check going or cut off isn't a verdict, whatever else changed", () => {
+  expect(checkState(check({ status: "running" }), "moved", 3)).toBe("running");
+  expect(checkState(check({ status: "cancelled" }), "tip", 0)).toBe("stopped");
+  expect(checkState(check({ status: "interrupted" }), "tip", 0)).toBe("stopped");
+});
+
+test("the rows are the repo's checks, with each one's latest result", () => {
+  const rows = checkRows([{ name: "test", command: "bun test" }, { name: "lint", command: "eslint" }], [check({ name: "test" }), check({ name: "removed" })], "tip", 0);
+  expect(rows.map((r) => [r.name, r.state, r.label])).toEqual([["test", "passed", "Passed"], ["lint", "not-run", "Not run"]]);
+});
+
+test("checks are configured a line each, keeping colons in commands", () => {
+  expect(parseCheckLines("test: bun test\n\n  e2e : FOO=a:b run  \nnocolon\n: nameless\nempty:\ntest: duplicate")).toEqual([
+    { name: "test", command: "bun test" },
+    { name: "e2e", command: "FOO=a:b run" },
+  ]);
+  const list = [{ name: "a", command: "x:y" }, { name: "b", command: "z" }];
+  expect(parseCheckLines(formatCheckLines(list))).toEqual(list);
 });

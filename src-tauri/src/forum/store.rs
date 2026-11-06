@@ -60,7 +60,8 @@ const MIGRATIONS: &[&str] = &["
         branch TEXT NOT NULL,
         name TEXT NOT NULL,
         tip_sha TEXT NOT NULL,
-        status TEXT NOT NULL,
+        clean INTEGER NOT NULL,      -- nothing was uncommitted: the result is the commit's own
+        status TEXT NOT NULL CHECK (status IN ('running', 'passed', 'failed', 'cancelled', 'interrupted')),
         exit_code INTEGER,
         log_path TEXT,
         started_at INTEGER NOT NULL,
@@ -100,9 +101,11 @@ pub fn open(path: &std::path::Path) -> Res<Connection> {
     Ok(conn)
 }
 
-/// Quitting ends every shell (see `quit`), so a run still open when the app starts was cut off. Returns how many.
+/// Quitting ends every shell and check (see `quit`), so one still open when the app starts was cut off. Returns how many.
 pub fn sweep(conn: &Connection, now: i64) -> Res<usize> {
-    conn.execute("UPDATE runs SET ended_at = ?1, end_reason = 'interrupted' WHERE ended_at IS NULL", [now]).map_err(err)
+    let runs = conn.execute("UPDATE runs SET ended_at = ?1, end_reason = 'interrupted' WHERE ended_at IS NULL", [now]).map_err(err)?;
+    let checks = conn.execute("UPDATE checks SET ended_at = ?1, status = 'interrupted' WHERE status = 'running'", [now]).map_err(err)?;
+    Ok(runs + checks)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -345,6 +348,90 @@ pub fn comment_mark_sent(conn: &Connection, ids: &[i64], now: i64) -> Res<()> {
     Ok(())
 }
 
+/// One go of one of a repo's checks on a branch.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Check {
+    pub id: i64,
+    pub repo: String,
+    pub branch: String,
+    pub name: String,
+    pub tip_sha: String,
+    pub clean: bool,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub log_path: Option<String>,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+}
+
+const CHECK: &str = "id, repo, branch, name, tip_sha, clean, status, exit_code, log_path, started_at, ended_at";
+
+fn check(r: &Row) -> rusqlite::Result<Check> {
+    Ok(Check {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        branch: r.get(2)?,
+        name: r.get(3)?,
+        tip_sha: r.get(4)?,
+        clean: r.get(5)?,
+        status: r.get(6)?,
+        exit_code: r.get(7)?,
+        log_path: r.get(8)?,
+        started_at: r.get(9)?,
+        ended_at: r.get(10)?,
+    })
+}
+
+pub struct NewCheck<'a> {
+    pub repo: &'a str,
+    pub branch: &'a str,
+    pub name: &'a str,
+    pub tip_sha: &'a str,
+    pub clean: bool,
+}
+
+pub fn check_insert(conn: &Connection, n: &NewCheck, now: i64) -> Res<Check> {
+    conn.query_row(
+        &format!("INSERT INTO checks (repo, branch, name, tip_sha, clean, status, started_at) VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6) RETURNING {CHECK}"),
+        params![n.repo, n.branch, n.name, n.tip_sha, n.clean, now],
+        check,
+    )
+    .map_err(err)
+}
+
+pub fn check_get(conn: &Connection, id: i64) -> Res<Check> {
+    conn.query_row(&format!("SELECT {CHECK} FROM checks WHERE id = ?1"), [id], check).optional().map_err(err)?.ok_or_else(|| format!("No check {id}"))
+}
+
+pub fn check_set_log(conn: &Connection, id: i64, path: &str) -> Res<()> {
+    conn.execute("UPDATE checks SET log_path = ?2 WHERE id = ?1", params![id, path]).map(|_| ()).map_err(err)
+}
+
+pub fn check_finish(conn: &Connection, id: i64, status: &str, code: Option<i32>, now: i64) -> Res<()> {
+    conn.execute("UPDATE checks SET status = ?2, exit_code = ?3, ended_at = ?4 WHERE id = ?1", params![id, status, code, now]).map(|_| ()).map_err(err)
+}
+
+pub fn check_running(conn: &Connection, repo: &str, branch: &str, name: &str) -> Res<Option<Check>> {
+    conn.query_row(&format!("SELECT {CHECK} FROM checks WHERE repo = ?1 AND branch = ?2 AND name = ?3 AND status = 'running'"), [repo, branch, name], check).optional().map_err(err)
+}
+
+fn checks_where(conn: &Connection, filter: &str, args: &[&str]) -> Res<Vec<Check>> {
+    let mut q = conn.prepare(&format!("SELECT {CHECK} FROM checks WHERE id IN (SELECT MAX(id) FROM checks WHERE {filter} GROUP BY repo, branch, name) ORDER BY id")).map_err(err)?;
+    let rows = q.query_map(rusqlite::params_from_iter(args), check).map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
+}
+
+/// A repo's latest result of each check on each branch.
+pub fn check_latest(conn: &Connection, repo: &str) -> Res<Vec<Check>> {
+    checks_where(conn, "repo = ?1", &[repo])
+}
+
+/// A branch's latest result of each check.
+pub fn check_list(conn: &Connection, repo: &str, branch: &str) -> Res<Vec<Check>> {
+    checks_where(conn, "repo = ?1 AND branch = ?2", &[repo, branch])
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CheckCommand {
     pub name: String,
@@ -478,7 +565,12 @@ mod tests {
         };
         run("live", None);
         run("over", Some(5));
-        assert_eq!(sweep(&c, 9).unwrap(), 1);
+        let running = check_insert(&c, &NewCheck { repo: "/r", branch: "b", name: "t", tip_sha: "a", clean: true }, 1).unwrap();
+        let over = check_insert(&c, &NewCheck { repo: "/r", branch: "b", name: "u", tip_sha: "a", clean: true }, 1).unwrap();
+        check_finish(&c, over.id, "passed", Some(0), 2).unwrap();
+        assert_eq!(sweep(&c, 9).unwrap(), 2);
+        assert_eq!(check_get(&c, running.id).unwrap().status, "interrupted");
+        assert_eq!(check_get(&c, over.id).unwrap().status, "passed");
         let ends = |s: &str| c.query_row("SELECT ended_at, end_reason FROM runs WHERE shell_id = ?1", [s], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).unwrap();
         assert_eq!(ends("live"), (9, "interrupted".to_string()));
         assert_eq!(ends("over"), (5, "gone".to_string()));

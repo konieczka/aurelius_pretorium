@@ -1,8 +1,9 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import { ask } from "@tauri-apps/plugin-dialog";
   import type { EditorView } from "@codemirror/view";
-  import { ArrowLeft, FolderGit2, GitBranch, MessageSquarePlus, Send, SquareTerminal } from "@lucide/svelte";
+  import { ArrowLeft, FolderGit2, GitBranch, GitCommitVertical, MessageSquarePlus, Send, SquareTerminal } from "@lucide/svelte";
   import Diff from "./Diff.svelte";
   import { commentExtension, setInline, type InlineComment } from "./diffComments";
   import { fmtSpan } from "./fleet";
@@ -14,6 +15,7 @@
   import type { BranchChanges } from "./gitOps";
   import { parseStatus, type GitFile } from "./gitStatus";
   import { prompt } from "./QuickPick.svelte";
+  import ReviewChecks from "./ReviewChecks.svelte";
 
   // A branch's work, like a pull request's page: what it changed since it split off main, what's still uncommitted in its
   // worktree, and what the reviewer said about it. Read when its tip or uncommitted files change (the Forum looks), not on a
@@ -25,7 +27,7 @@
   let commits = $state<Commit[]>([]);
   let uncommitted = $state<GitFile[]>([]);
   let comments = $state<Comment[]>([]);
-  let tab = $state<"conversation" | "commits" | "files">("files");
+  let tab = $state<"conversation" | "commits" | "files" | "checks">("files");
   let picked = $state<Picked | null>(null);
   let draft = $state<{ path: string; line: number; text: string } | null>(null); // `text`: the line's
   let draftBody = ""; // what's typed so far: not state, so typing doesn't go through the diff
@@ -91,6 +93,16 @@
     await loadComments();
   }
 
+  /** What the agent left uncommitted, committed by hand. An agent still at work could be mid-edit, so that takes a yes. */
+  async function commitRemaining() {
+    if (live && !(await ask("An agent is still running on this branch, and may be partway through a change. Commit what's there anyway?"))) return;
+    const m = await prompt(`Commit message for ${uncommitted.length} uncommitted file${uncommitted.length === 1 ? "" : "s"}`);
+    if (!m) return;
+    await invoke("commit_remaining", { repo: at, branch, message: m }).catch(fail);
+    picked = null; // what it showed moved from Uncommitted to Committed
+    onchange();
+  }
+
   // ---- comments in the diff on screen: dispatched, so the diff isn't rebuilt ----
   function startDraft(line: number, text: string) {
     draftBody = "";
@@ -132,6 +144,9 @@
     {#if worktree}<span class="muted at" title={worktree}><FolderGit2 size={12} strokeWidth={1.5} />{base(worktree)}</span>{/if}
     <span class="spacer"></span>
     {#if live}<button type="button" class="btn" onclick={() => openRunDock(live, task?.title ?? branch)}><SquareTerminal size={13} strokeWidth={1.5} />Terminal</button>{/if}
+    {#if uncommitted.length}
+      <button type="button" class="btn" onclick={commitRemaining}><GitCommitVertical size={13} strokeWidth={1.5} />Commit remaining</button>
+    {/if}
     {#if unsent.length}
       <button type="button" class="btn primary" onclick={send}><Send size={13} strokeWidth={1.5} />{live ? "Send to agent" : "Start agent with comments"} ({unsent.length})</button>
     {/if}
@@ -140,6 +155,7 @@
     <button type="button" role="tab" aria-selected={tab === "conversation"} class:on={tab === "conversation"} onclick={() => (tab = "conversation")}>Conversation{#if open.length}<span class="count">{open.length}</span>{/if}</button>
     <button type="button" role="tab" aria-selected={tab === "commits"} class:on={tab === "commits"} onclick={() => (tab = "commits")}>Commits{#if commits.length}<span class="count">{commits.length}</span>{/if}</button>
     <button type="button" role="tab" aria-selected={tab === "files"} class:on={tab === "files"} onclick={() => (tab = "files")}>Files changed{#if changes || uncommitted.length}<span class="count">{(changes?.files.length ?? 0) + uncommitted.length}</span>{/if}</button>
+    <button type="button" role="tab" aria-selected={tab === "checks"} class:on={tab === "checks"} onclick={() => (tab = "checks")}>Checks</button>
   </div>
   {#if tab === "conversation"}
     <div class="conversation">
@@ -166,6 +182,8 @@
         </ul>
       {/if}
     </div>
+  {:else if tab === "checks"}
+    <ReviewChecks {at} {branch} {tip} dirty={uncommitted.length} hasWorktree={!!worktree} {onchange} />
   {:else if tab === "commits"}
     {#if !commits.length}
       <p class="empty">No commits of its own yet.</p>

@@ -10,6 +10,10 @@ cd "$root/harbor"
 g() { git -c user.name=Tester -c user.email=tester@example.invalid -c commit.gpgsign=false "$@"; }
 
 g init -q -b main
+# What the Forum commits as, when asked to
+git config user.name Tester
+git config user.email tester@example.invalid
+git config commit.gpgsign false
 printf 'Harbor\n' > README.md
 g add README.md
 g commit -q -m "Start the harbor"
