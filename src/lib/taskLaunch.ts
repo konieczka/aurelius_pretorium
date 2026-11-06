@@ -24,3 +24,23 @@ export function taskLaunch(agent: Provider, command: string, prompt: string, pro
       return { command: start(command), steps: [{ when: "ready", keys: [paste(prompt), "\r"] }] };
   }
 }
+
+/** The session a tab's agent was in when its shell went away, as the backend keeps it. */
+export type Resume = { agent: string; id: string; cwd: string };
+
+/** What to type in a fresh shell, started in `cwd`, to take `agent` back to session `r`. Sessions are filed under the
+ * folder they started in, which isn't where the tab is if the agent moved into a worktree. Null if `r` is another agent's. */
+export function resumeCommand(agent: string, r: Resume | null, cwd: string): string | null {
+  if (!r || r.agent !== agent) return null;
+  const id = quote(r.id);
+  const go: Record<string, string> = {
+    claude: `claude --resume ${id}`,
+    codex: `codex resume ${id}`,
+    agy: `agy --conversation ${id}`,
+    grok: `grok --resume ${id}`,
+    opencode: `opencode --session ${id}`,
+    muse: `muse resume ${id}`,
+  };
+  if (!go[agent]) return null;
+  return r.cwd && r.cwd !== cwd ? `cd ${quote(r.cwd)} && ${go[agent]}` : go[agent];
+}

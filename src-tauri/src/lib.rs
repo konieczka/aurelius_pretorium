@@ -17,6 +17,7 @@ mod hooks;
 mod logins;
 pub(crate) mod infra;
 mod mcp;
+mod resume;
 mod skills;
 mod stats;
 mod status;
@@ -36,6 +37,7 @@ struct Session {
     work: workdir::Work, // where its agent's commands run
     transcript: workdir::Transcript, // where its agent says it is (Claude Code)
     moved: Option<String>, // where its agent's own process last was, when not where the shell is
+    running: Option<(&'static str, u64)>, // the agent in it and when it was first seen, ms since the epoch
 }
 
 /// Where a shell's output goes, plus its recent output so a window that (re)attaches can replay it.
@@ -59,7 +61,12 @@ const BATCH: std::time::Duration = std::time::Duration::from_millis(8);
 #[derive(Default)]
 struct Ptys {
     sessions: Mutex<HashMap<String, Session>>,
+    resumes: resume::Store, // the session each tab's agent is in, for when its shell is started afresh
+    surveyed: Mutex<Option<Instant>>,
 }
+
+/// How often to look up the agents' sessions: it reads their files and runs a process or two, and every window polls.
+const SURVEY: std::time::Duration = std::time::Duration::from_secs(4);
 
 type Res<T> = Result<T, String>;
 
@@ -239,7 +246,7 @@ fn pty_open(
         // Dropping `read` tells the flusher the shell exited.
     });
 
-    sessions.insert(id, Session { input, master: pair.master, child, out, cwd, watch: Default::default(), work: Default::default(), transcript: Default::default(), moved: None });
+    sessions.insert(id, Session { input, master: pair.master, child, out, cwd, watch: Default::default(), work: Default::default(), transcript: Default::default(), moved: None, running: None });
     Ok(true)
 }
 
@@ -306,9 +313,16 @@ fn pty_resize(ptys: State<Ptys>, id: String, cols: u16, rows: u16) -> Res<()> {
 
 #[tauri::command]
 fn pty_kill(ptys: State<Ptys>, id: String) {
+    ptys.resumes.forget(&id); // the tab is closed (quitting doesn't come through here)
     if let Some(s) = ptys.sessions.lock().unwrap().remove(&id) {
         std::thread::spawn(move || hang_up(s)); // waits on the processes: off the main thread
     }
+}
+
+/// The session tab `id`'s agent was last in, if it hasn't been ended since.
+#[tauri::command]
+fn agent_resume(ptys: State<Ptys>, id: String) -> Option<resume::Resume> {
+    ptys.resumes.get(&id)
 }
 
 /// End a shell and whatever runs in its terminal, the way closing a terminal window does: SIGHUP to the shell's
@@ -410,6 +424,7 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
     let now = Instant::now();
     let mut shells = HashMap::new();
     let mut cues = Vec::new();
+    let mut looks = Vec::new();
     for (id, s) in ptys.sessions.lock().unwrap().iter_mut() {
         if seen.contains(id) {
             s.watch.seen(now);
@@ -422,6 +437,23 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
         let moved = agent.and_then(|(_, pids)| pids.iter().filter_map(|&p| cwd_of(p)).find(|c| Some(c) != shell.as_ref()));
         // Claude Code records where it is: no guessing from its processes, nor sampling them.
         let told = agent.filter(|(a, _)| *a == "claude").and_then(|(_, pids)| s.transcript.claude(pids));
+        // It ended (or another took over): nothing to go back to. Quitting the app ends them too, but drops the shells first.
+        if s.running.map(|(a, _)| a) != agent.map(|(a, _)| *a) {
+            if s.running.is_some() {
+                ptys.resumes.forget(id);
+            }
+            s.running = agent.map(|(a, _)| (*a, usage::now_ms() as u64));
+            s.transcript.session = None;
+        }
+        match agent {
+            Some((a, _)) if *a == "claude" => {
+                if let Some((session, cwd)) = s.transcript.session.clone() {
+                    ptys.resumes.set(id, resume::Resume { agent: a.to_string(), id: session, cwd });
+                }
+            }
+            Some((a, pids)) => looks.push(resume::Look { tab: id.clone(), agent: a, pids: pids.clone(), since: s.running.map_or(0, |(_, at)| at) }),
+            None => {}
+        }
         s.work.set_agents(agent.filter(|_| told.is_none()).map(|(_, pids)| pids.clone()).unwrap_or_default());
         // The agent moving itself is newer than any command it ran before.
         if moved != s.moved {
@@ -458,6 +490,22 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
             asking,
             since: now.saturating_duration_since(s.watch.changed).as_millis() as u64,
         });
+    }
+    let due = !looks.is_empty() && {
+        let mut at = ptys.surveyed.lock().unwrap();
+        let due = at.is_none_or(|t| now.saturating_duration_since(t) >= SURVEY);
+        if due {
+            *at = Some(now);
+        }
+        due
+    };
+    if due {
+        let held = ptys.resumes.snapshot();
+        let found = tauri::async_runtime::spawn_blocking(move || resume::survey(&looks, held, cwd_of)).await.map_err(err)?;
+        let live = ptys.sessions.lock().unwrap();
+        for (tab, r) in found.into_iter().filter(|(tab, _)| live.contains_key(tab)) {
+            ptys.resumes.set(&tab, r);
+        }
     }
     forum::on_poll(&app, now, |id| match () {
         _ if !shells.contains_key(id) => status::Presence::NoShell,
@@ -1342,6 +1390,9 @@ pub fn run() {
             let h = app.handle().clone();
             std::thread::spawn(move || watch_work(&h));
             app.manage(forum::init(app.handle()));
+            if let Ok(dir) = app.path().app_data_dir() {
+                app.state::<Ptys>().resumes.open(dir.join("agent-sessions.json"));
+            }
             Ok(())
         })
         .manage(Ptys::default())
@@ -1349,7 +1400,7 @@ pub fn run() {
         .manage(Awake::default())
         .manage(db::Dbs::default())
         .invoke_handler(tauri::generate_handler![
-            follow_cursor, mouse_down, pty_open, pty_write, pty_resize, pty_kill, pty_status, list_dir, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
+            follow_cursor, mouse_down, pty_open, pty_write, pty_resize, pty_kill, agent_resume, pty_status, list_dir, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
             web::web_show, web::web_hide, web::web_close, web::web_hide_all, web::web_navigate, web::web_go, web::web_reload, web::web_stop, web::web_focus, web::web_focused,
             logins::web_login_answer, logins::web_login_fill, logins::web_login_forget,
             forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set

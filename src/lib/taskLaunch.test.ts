@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { taskLaunch } from "./taskLaunch";
+import { resumeCommand, taskLaunch } from "./taskLaunch";
 import { PROVIDERS } from "./usageStats";
 
 const PATH = "/data/Application Support/runs/s/prompt.md";
@@ -31,4 +31,24 @@ test("a setup command runs first, and the agent only if it worked", () => {
   expect(taskLaunch("claude", "claude", "x", PATH, " bun install ").command).toBe(`bun install && claude "$(cat '${PATH}')"`);
   expect(taskLaunch("opencode", "opencode", "x", PATH, "make").command).toBe("make && opencode");
   expect(taskLaunch("claude", "claude", "x", PATH, "   ").command).toBe(`claude "$(cat '${PATH}')"`);
+});
+
+test("each agent goes back to its session by its own flag", () => {
+  const at = (agent: string, id: string) => resumeCommand(agent, { agent, id, cwd: "/w" }, "/w");
+  expect(at("claude", "c1")).toBe("claude --resume 'c1'");
+  expect(at("codex", "x1")).toBe("codex resume 'x1'");
+  expect(at("agy", "a1")).toBe("agy --conversation 'a1'");
+  expect(at("grok", "g1")).toBe("grok --resume 'g1'");
+  expect(at("opencode", "ses_1")).toBe("opencode --session 'ses_1'");
+  expect(at("muse", "m1")).toBe("muse resume 'm1'");
+});
+
+test("a session resumes from the folder it started in, not one its agent moved to", () => {
+  expect(resumeCommand("claude", { agent: "claude", id: "c1", cwd: "/my repo" }, "/my repo-wt")).toBe("cd '/my repo' && claude --resume 'c1'");
+});
+
+test("no session, or another agent's, or an agent we don't know: start it afresh", () => {
+  expect(resumeCommand("claude", null, "/w")).toBeNull();
+  expect(resumeCommand("claude", { agent: "codex", id: "x1", cwd: "/w" }, "/w")).toBeNull();
+  expect(resumeCommand("other", { agent: "other", id: "o1", cwd: "/w" }, "/w")).toBeNull();
 });

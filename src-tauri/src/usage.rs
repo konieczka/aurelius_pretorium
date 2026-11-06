@@ -45,7 +45,7 @@ pub struct Row {
 
 const HOUR: i64 = 3_600_000;
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
 }
 
@@ -242,7 +242,7 @@ fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
 }
 
-fn muse_sessions() -> PathBuf {
+pub(crate) fn muse_sessions() -> PathBuf {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"));
     data.join("muse/sessions")
 }
@@ -283,7 +283,7 @@ fn sources() -> Vec<(Provider, PathBuf)> {
 /// Rows of a read-only query, via macOS's sqlite3. The apps use WAL mode: while one has the file open, a read-only
 /// connection shares its -shm; once it has closed (and removed that), only an immutable open works, which is safe as
 /// nobody is writing then.
-fn sqlite(db: &Path, sql: &str) -> Option<Vec<Value>> {
+pub(crate) fn sqlite(db: &Path, sql: &str) -> Option<Vec<Value>> {
     let run = |args: &[&std::ffi::OsStr]| {
         std::process::Command::new("/usr/bin/sqlite3")
             .args(args)
