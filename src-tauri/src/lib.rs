@@ -113,7 +113,18 @@ async fn git(cwd: String, args: Vec<String>) -> Res<String> {
 
 /// `git`, for the backend's own use (blocks: keep it off the main thread).
 pub(crate) fn git_sync(cwd: &str, args: &[String]) -> Res<String> {
-    let out = std::process::Command::new("git")
+    let out = git_output(cwd, args)?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let msg = if out.stderr.is_empty() { &out.stdout } else { &out.stderr };
+        Err(String::from_utf8_lossy(msg).trim().to_string())
+    }
+}
+
+/// `git_sync`, for a command whose exit code means something other than failure.
+pub(crate) fn git_output(cwd: &str, args: &[String]) -> Res<std::process::Output> {
+    std::process::Command::new("git")
         // Opening a folder runs status in the background: a repo's own config must not get to run commands
         // through it (a downloaded repo's core.fsmonitor runs on every `git status`).
         .args(["-c", "core.fsmonitor=false"])
@@ -126,13 +137,7 @@ pub(crate) fn git_sync(cwd: &str, args: &[String]) -> Res<String> {
         .env("GIT_OPTIONAL_LOCKS", "0") // background status must not fight a terminal's git
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(err)?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        let msg = if out.stderr.is_empty() { &out.stdout } else { &out.stderr };
-        Err(String::from_utf8_lossy(msg).trim().to_string())
-    }
+        .map_err(err)
 }
 
 /// Attach `on_data` to the tab's shell, spawning it if it doesn't exist yet. Re-attaching replays recent output first.
@@ -1343,7 +1348,7 @@ pub fn run() {
             follow_cursor, mouse_down, pty_open, pty_write, pty_resize, pty_kill, pty_status, list_dir, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
             web::web_show, web::web_hide, web::web_close, web::web_hide_all, web::web_navigate, web::web_go, web::web_reload, web::web_stop, web::web_focus, web::web_focused,
             logins::web_login_answer, logins::web_login_fill, logins::web_login_forget,
-            forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::repo_settings_get, forum::repo_settings_set
+            forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

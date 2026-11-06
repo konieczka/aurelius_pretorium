@@ -31,6 +31,15 @@ g add idea.txt
 g commit -q -m "An idea nobody is on"
 g switch -q main
 
+g switch -q -c clash
+printf 'Harbor, their way\n' > README.md
+g add README.md
+g commit -q -m "Rename the harbor"
+g switch -q main
+printf 'Harbor, our way\n' > README.md
+g add README.md
+g commit -q -m "Rename it differently"
+
 g worktree add -q -b agent/T-1-auth "$root/harbor-agent-T-1-auth"
 cd "$root/harbor-agent-T-1-auth"
 mkdir src

@@ -1,6 +1,6 @@
 //! The git the Forum changes things with: run here, not by the windows, so that several windows can't race. Reads stay
 //! in the frontend (forumGit.ts).
-use crate::{git_sync, Res};
+use crate::{git_output, git_sync, Res};
 use std::path::Path;
 
 /// A task's title as part of a branch and folder name: letters, digits and single hyphens, not too long.
@@ -74,6 +74,137 @@ pub fn commit_all(worktree: &str, message: &str) -> Res<String> {
     }
     git_sync(worktree, &strs(&["commit", "-m", message]))?;
     Ok(git_sync(worktree, &strs(&["rev-parse", "HEAD"]))?.trim().to_string())
+}
+
+/// What the merge box needs to know: a conflict, and where a merge would happen.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mergeable {
+    pub conflicts: Vec<String>,
+    pub target_at: Option<String>, // where the target is checked out; none: it's merged by making the commit directly
+    pub target_dirty: bool,
+}
+
+/// `git --version`'s answer, for `merge-tree --write-tree`, which needs 2.38.
+fn can_merge_tree(version: &str) -> bool {
+    let mut nums = version.trim().trim_start_matches("git version ").split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+    (nums.next().unwrap_or(0), nums.next().unwrap_or(0)) >= (2, 38)
+}
+
+fn sha_of(repo: &str, branch: &str) -> Res<String> {
+    git_sync(repo, &strs(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]))
+        .map(|s| s.trim().to_string())
+        .map_err(|_| format!("There's no branch {branch}"))
+}
+
+/// Merge two commits in the object store, touching no checkout: the tree it makes, or the files that conflict.
+fn merge_tree(repo: &str, ours: &str, theirs: &str) -> Res<Result<String, Vec<String>>> {
+    let version = git_sync(repo, &strs(&["--version"]))?;
+    if !can_merge_tree(&version) {
+        return Err(format!("Merging from here needs git 2.38 or newer. This is {}.", version.trim()));
+    }
+    let out = git_output(repo, &strs(&["merge-tree", "--write-tree", "--name-only", ours, theirs]))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    let tree = lines.next().unwrap_or("").to_string();
+    match out.status.code() {
+        Some(0) => Ok(Ok(tree)),
+        // 1 is a conflict: the tree, then the files, then a blank line and git's messages
+        Some(1) => Ok(Err(lines.take_while(|l| !l.is_empty()).map(String::from).collect())),
+        _ => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    }
+}
+
+/// Whether anything tracked is changed: untracked files can't be lost to a merge, which stops if it would overwrite one.
+fn tracked_changes(dir: &str) -> Res<bool> {
+    Ok(!git_sync(dir, &strs(&["status", "--porcelain", "--untracked-files=no"]))?.trim().is_empty())
+}
+
+/// Whether `tip` would merge into `target`, and how.
+pub fn mergeable(repo: &str, target: &str, tip: &str) -> Res<Mergeable> {
+    let conflicts = merge_tree(repo, &sha_of(repo, target)?, tip)?.err().unwrap_or_default();
+    let target_at = worktree_of(repo, target)?;
+    let target_dirty = target_at.as_deref().map(tracked_changes).transpose()?.unwrap_or(false);
+    Ok(Mergeable { conflicts, target_at, target_dirty })
+}
+
+pub struct Merge<'a> {
+    pub repo: &'a str,
+    pub target: &'a str,
+    pub branch: &'a str,
+    pub expected_tip: &'a str,
+    pub squash: bool,
+    pub message: &'a str,
+}
+
+/// Put `branch`'s work into `target`, and say the commit it made. Where the target is checked out, the merge happens there, as
+/// long as that checkout has no changes to lose: it's refused otherwise, and nothing there is touched. If it fails partway
+/// that checkout is put back. Where it isn't checked out, the commit is made directly, and no checkout is switched.
+pub fn merge(m: &Merge) -> Res<String> {
+    let message = m.message.trim();
+    if message.is_empty() {
+        return Err("A merge needs a message".into());
+    }
+    let tip = sha_of(m.repo, m.branch)?;
+    if tip != m.expected_tip {
+        return Err(format!("{} has moved on since you looked at it. Have a look at what's new, then merge.", m.branch));
+    }
+    if let Some(wt) = worktree_of(m.repo, m.branch)? {
+        if !git_sync(&wt, &strs(&["status", "--porcelain"]))?.trim().is_empty() {
+            return Err(format!("{} has uncommitted changes, which wouldn't be part of this merge. Commit them first.", m.branch));
+        }
+    }
+    let ours = sha_of(m.repo, m.target)?;
+    if git_sync(m.repo, &strs(&["rev-list", "--count", &format!("{ours}..{tip}")]))?.trim() == "0" {
+        return Err(format!("{} has nothing {} doesn't", m.branch, m.target));
+    }
+    let tree = match merge_tree(m.repo, &ours, &tip)? {
+        Ok(tree) => tree,
+        Err(files) => return Err(format!("{} conflicts with {} in {}", m.branch, m.target, files.join(", "))),
+    };
+    let Some(dir) = worktree_of(m.repo, m.target)? else {
+        let mut args = strs(&["commit-tree", &tree, "-p", &ours]);
+        if !m.squash {
+            args.extend(strs(&["-p", &tip]));
+        }
+        args.extend(strs(&["-m", message]));
+        let commit = git_sync(m.repo, &args)?.trim().to_string();
+        // Only from the commit this was worked out on: if the branch has moved since, this fails and nothing's lost
+        git_sync(m.repo, &strs(&["update-ref", &format!("refs/heads/{}", m.target), &commit, &ours]))?;
+        return Ok(commit);
+    };
+    if tracked_changes(&dir)? {
+        return Err(format!("{dir}, where {} is checked out, has uncommitted changes. Commit or stash them there, then merge.", m.target));
+    }
+    let done = if m.squash {
+        git_sync(&dir, &strs(&["merge", "--squash", &tip])).and_then(|_| git_sync(&dir, &strs(&["commit", "-m", message])))
+    } else {
+        git_sync(&dir, &strs(&["merge", "--no-ff", "--no-edit", "-m", message, &tip]))
+    };
+    if let Err(e) = done {
+        // Checked clean above, so putting it back loses nothing
+        let _ = git_sync(&dir, &strs(&["reset", "--merge"]));
+        return Err(e);
+    }
+    sha_of(m.repo, m.target)
+}
+
+/// Remove a branch and its worktree, now its work is in `target`, or `merged_here` says it was squashed in. Refused, with
+/// nothing removed, if the work isn't in, or the worktree has anything uncommitted, or it's the repo's main checkout.
+pub fn cleanup(repo: &str, target: &str, branch: &str, merged_here: bool) -> Res<()> {
+    let tip = sha_of(repo, branch)?;
+    let is_in = git_output(repo, &strs(&["merge-base", "--is-ancestor", &tip, &sha_of(repo, target)?]))?.status.success();
+    if !is_in && !merged_here {
+        return Err(format!("{branch} has work {target} doesn't have, so it's staying"));
+    }
+    if let Some(wt) = worktree_of(repo, branch)? {
+        if wt == repo {
+            return Err(format!("{branch} is checked out in the main checkout. Switch it to another branch first."));
+        }
+        git_sync(repo, &strs(&["worktree", "remove", &wt]))?;
+    }
+    git_sync(repo, &strs(&["branch", "-D", branch]))?;
+    Ok(())
 }
 
 /// Make sure `branch` is checked out in a worktree, and say where: wherever it already is, else a new one at `path`, on
@@ -162,6 +293,239 @@ mod tests {
     #[test]
     fn names_follow_the_git_panels_rule() {
         assert_eq!(names("/dev/app", 7, "Fix it"), ("agent/T-7-fix-it".to_string(), "/dev/app-agent-T-7-fix-it".to_string()));
+    }
+
+    /// A branch with one commit changing `file`, in its own worktree or none. Returns its tip.
+    fn work(r: &Repo, branch: &str, file: &str, text: &str, in_worktree: bool) -> String {
+        let dir = if in_worktree {
+            let path = r.path(&format!("wt-{branch}"));
+            ensure_worktree(&r.main, branch, &path, "main").unwrap();
+            path
+        } else {
+            let start = r.run(&["rev-parse", "--abbrev-ref", "HEAD"]);
+            r.run(&["switch", "-q", "-c", branch]);
+            std::fs::write(Path::new(&r.main).join(file), text).unwrap();
+            r.run(&["add", file]);
+            r.run(&["commit", "-q", "-m", "work"]);
+            let tip = r.run(&["rev-parse", "HEAD"]);
+            r.run(&["switch", "-q", &start]);
+            return tip;
+        };
+        std::fs::write(Path::new(&dir).join(file), text).unwrap();
+        run_in(&dir, &["add", file]);
+        run_in(&dir, &["commit", "-q", "-m", "work"]);
+        run_in(&dir, &["rev-parse", "HEAD"])
+    }
+    fn on_main(r: &Repo, file: &str, text: &str) {
+        std::fs::write(Path::new(&r.main).join(file), text).unwrap();
+        r.run(&["add", file]);
+        r.run(&["commit", "-q", "-m", "on main"]);
+    }
+    fn merging<'a>(r: &'a Repo, branch: &'a str, tip: &'a str) -> Merge<'a> {
+        Merge { repo: &r.main, target: "main", branch, expected_tip: tip, squash: false, message: "Merge it" }
+    }
+    /// Every file in a checkout with its bytes, and its HEAD and index: what must not change.
+    fn snapshot(dir: &str) -> Vec<(String, Vec<u8>)> {
+        let mut out = vec![("HEAD".into(), run_in(dir, &["rev-parse", "HEAD"]).into_bytes()), ("status".into(), run_in(dir, &["status", "--porcelain"]).into_bytes())];
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().is_file() {
+                out.push((e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap()));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn only_git_new_enough_can_merge_from_here() {
+        assert!(can_merge_tree("git version 2.40.0"));
+        assert!(can_merge_tree("git version 2.38.1 (Apple Git-1)"));
+        assert!(can_merge_tree("git version 3.0.0"));
+        assert!(!can_merge_tree("git version 2.37.9"));
+        assert!(!can_merge_tree("nonsense"));
+    }
+
+    #[test]
+    fn a_merge_goes_in_where_the_target_is_checked_out() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        let sha = merge(&merging(&r, "b", &tip)).unwrap();
+        assert_eq!(r.run(&["rev-parse", "main"]), sha);
+        assert!(Path::new(&r.main).join("new.txt").exists(), "the checkout has the work");
+        assert_eq!(r.run(&["log", "-1", "--format=%s"]), "Merge it");
+        assert_eq!(r.run(&["rev-list", "--parents", "-1", "HEAD"]).split(' ').count(), 3, "a merge commit");
+        assert_eq!(r.run(&["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn squashing_makes_one_commit_with_one_parent() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        merge(&Merge { squash: true, ..merging(&r, "b", &tip) }).unwrap();
+        assert_eq!(r.run(&["rev-list", "--parents", "-1", "HEAD"]).split(' ').count(), 2);
+        assert_eq!(r.run(&["log", "-1", "--format=%s"]), "Merge it");
+        assert!(Path::new(&r.main).join("new.txt").exists());
+    }
+
+    #[test]
+    fn a_dirty_target_checkout_is_refused_and_left_exactly_as_it_was() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        std::fs::write(Path::new(&r.main).join("a.txt"), "my unsaved work\n").unwrap();
+        std::fs::write(Path::new(&r.main).join("scratch.txt"), "untracked\n").unwrap();
+        r.run(&["add", "scratch.txt"]);
+        std::fs::write(Path::new(&r.main).join("scratch.txt"), "staged, then changed\n").unwrap();
+        let before = snapshot(&r.main);
+        assert!(merge(&merging(&r, "b", &tip)).unwrap_err().contains("uncommitted changes"));
+        assert_eq!(snapshot(&r.main), before);
+    }
+
+    #[test]
+    fn untracked_files_in_the_target_checkout_dont_stop_a_merge_or_get_lost() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        std::fs::write(Path::new(&r.main).join("mine.txt"), "keep\n").unwrap();
+        merge(&merging(&r, "b", &tip)).unwrap();
+        assert_eq!(std::fs::read_to_string(Path::new(&r.main).join("mine.txt")).unwrap(), "keep\n");
+    }
+
+    #[test]
+    fn a_merge_that_would_overwrite_an_untracked_file_is_put_back() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "theirs\n", true);
+        std::fs::write(Path::new(&r.main).join("new.txt"), "mine\n").unwrap();
+        let before = snapshot(&r.main);
+        assert!(merge(&merging(&r, "b", &tip)).is_err());
+        assert_eq!(snapshot(&r.main), before);
+        assert!(!Path::new(&r.main).join(".git/MERGE_HEAD").exists(), "no merge left in progress");
+    }
+
+    #[test]
+    fn a_merge_stopped_by_a_hook_is_put_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        let hook = Path::new(&r.main).join(".git/hooks/pre-merge-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let before = snapshot(&r.main);
+        assert!(merge(&merging(&r, "b", &tip)).is_err());
+        assert_eq!(snapshot(&r.main), before);
+        assert!(!Path::new(&r.main).join(".git/MERGE_HEAD").exists());
+    }
+
+    #[test]
+    fn a_conflict_is_refused_and_touches_nothing() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "a.txt", "theirs\n", true);
+        on_main(&r, "a.txt", "ours\n");
+        let before = snapshot(&r.main);
+        assert_eq!(mergeable(&r.main, "main", &tip).unwrap().conflicts, ["a.txt"]);
+        assert!(merge(&merging(&r, "b", &tip)).unwrap_err().contains("conflicts with main in a.txt"));
+        assert_eq!(snapshot(&r.main), before);
+    }
+
+    #[test]
+    fn a_branch_that_moved_since_it_was_looked_at_is_refused() {
+        let r = Repo::new();
+        let reviewed = work(&r, "b", "new.txt", "new\n", true);
+        let wt = r.path("wt-b");
+        std::fs::write(Path::new(&wt).join("later.txt"), "unseen\n").unwrap();
+        run_in(&wt, &["add", "later.txt"]);
+        run_in(&wt, &["commit", "-q", "-m", "after the review"]);
+        let main_before = r.run(&["rev-parse", "main"]);
+        assert!(merge(&merging(&r, "b", &reviewed)).unwrap_err().contains("moved on"));
+        assert_eq!(r.run(&["rev-parse", "main"]), main_before);
+    }
+
+    #[test]
+    fn a_branch_with_uncommitted_work_is_refused() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        std::fs::write(Path::new(&r.path("wt-b")).join("more.txt"), "not committed\n").unwrap();
+        assert!(merge(&merging(&r, "b", &tip)).unwrap_err().contains("uncommitted"));
+    }
+
+    #[test]
+    fn a_target_not_checked_out_gets_the_commit_and_no_checkout_is_switched() {
+        let r = Repo::new();
+        r.run(&["branch", "release"]);
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        let before = snapshot(&r.main);
+        let m = Merge { target: "release", ..merging(&r, "b", &tip) };
+        assert_eq!(mergeable(&r.main, "release", &tip).unwrap().target_at, None);
+        let sha = merge(&m).unwrap();
+        assert_eq!(r.run(&["rev-parse", "release"]), sha);
+        assert_eq!(r.run(&["rev-list", "--parents", "-1", "release"]).split(' ').count(), 3);
+        assert_eq!(r.run(&["show", "release:new.txt"]), "new");
+        assert_eq!(r.run(&["branch", "--show-current"]), "main");
+        assert_eq!(snapshot(&r.main), before);
+    }
+
+    #[test]
+    fn nothing_to_merge_and_no_message_are_said_so() {
+        let r = Repo::new();
+        r.run(&["branch", "same"]);
+        let tip = r.run(&["rev-parse", "same"]);
+        assert!(merge(&merging(&r, "same", &tip)).unwrap_err().contains("nothing"));
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        assert!(merge(&Merge { message: " ", ..merging(&r, "b", &tip) }).unwrap_err().contains("message"));
+    }
+
+    #[test]
+    fn mergeable_says_where_it_would_happen_and_if_that_checkout_is_dirty() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        let clean = mergeable(&r.main, "main", &tip).unwrap();
+        assert_eq!((clean.conflicts.len(), clean.target_at.as_deref(), clean.target_dirty), (0, Some(r.main.as_str()), false));
+        std::fs::write(Path::new(&r.main).join("a.txt"), "changed\n").unwrap();
+        assert!(mergeable(&r.main, "main", &tip).unwrap().target_dirty);
+    }
+
+    #[test]
+    fn cleaning_up_removes_the_worktree_and_branch_once_the_work_is_in() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        merge(&merging(&r, "b", &tip)).unwrap();
+        cleanup(&r.main, "main", "b", false).unwrap();
+        assert!(!Path::new(&r.path("wt-b")).exists());
+        assert!(!branch_exists(&r.main, "b"));
+        assert!(!r.run(&["worktree", "list"]).contains("wt-b"));
+    }
+
+    #[test]
+    fn work_that_isnt_in_stays_and_squashed_work_goes_only_on_our_word() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        assert!(cleanup(&r.main, "main", "b", false).unwrap_err().contains("staying"));
+        assert!(branch_exists(&r.main, "b"));
+        merge(&Merge { squash: true, ..merging(&r, "b", &tip) }).unwrap();
+        assert!(cleanup(&r.main, "main", "b", false).is_err(), "git can't tell it was squashed in");
+        cleanup(&r.main, "main", "b", true).unwrap();
+        assert!(!branch_exists(&r.main, "b"));
+    }
+
+    #[test]
+    fn cleaning_up_leaves_a_worktree_with_uncommitted_work() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        merge(&merging(&r, "b", &tip)).unwrap();
+        let note = Path::new(&r.path("wt-b")).join("note.txt");
+        std::fs::write(&note, "keep\n").unwrap();
+        assert!(cleanup(&r.main, "main", "b", false).is_err());
+        assert!(note.exists());
+        assert!(branch_exists(&r.main, "b"), "nothing half done");
+    }
+
+    #[test]
+    fn cleaning_up_never_removes_the_main_checkout() {
+        let r = Repo::new();
+        let main_tip = r.run(&["rev-parse", "HEAD"]);
+        r.run(&["switch", "-q", "-c", "here"]);
+        r.run(&["branch", "base", &main_tip]);
+        assert!(cleanup(&r.main, "base", "here", false).unwrap_err().contains("main checkout"));
+        assert!(Path::new(&r.main).join("a.txt").exists());
     }
 
     #[test]

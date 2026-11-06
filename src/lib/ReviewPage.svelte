@@ -15,12 +15,13 @@
   import type { BranchChanges } from "./gitOps";
   import { parseStatus, type GitFile } from "./gitStatus";
   import { prompt } from "./QuickPick.svelte";
+  import MergeBox from "./MergeBox.svelte";
   import ReviewChecks from "./ReviewChecks.svelte";
 
   // A branch's work, like a pull request's page: what it changed since it split off main, what's still uncommitted in its
   // worktree, and what the reviewer said about it. Read when its tip or uncommitted files change (the Forum looks), not on a
   // timer of its own.
-  let { at, main, branch, tip, worktree, dirty, task, runs, onchange }: { at: string; main: string | null; branch: string; tip: string; worktree: string | null; dirty: number; task: Task | null; runs: Run[]; onchange: () => void } = $props();
+  let { at, main, mainTip, branch, tip, worktree, dirty, task, runs, onchange }: { at: string; main: string | null; mainTip: string; branch: string; tip: string; worktree: string | null; dirty: number; task: Task | null; runs: Run[]; onchange: () => void } = $props();
 
   type Picked = { from: "branch"; path: string; orig?: string } | { from: "worktree"; file: GitFile };
   let changes = $state<BranchChanges | null | undefined>(undefined); // undefined: still reading
@@ -234,6 +235,7 @@
       </div>
     </div>
   {/if}
+  {#if main && branch !== main}<MergeBox {at} {main} {mainTip} {branch} {tip} uncommitted={uncommitted.length} hasWork={changes !== null} {live} {task} {runs} {onchange} />{/if}
 </div>
 
 <style>

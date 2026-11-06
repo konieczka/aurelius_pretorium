@@ -130,6 +130,39 @@ impl Forum {
         gitops::commit_all(&worktree, message)
     }
 
+    /// Put a branch's work into its target, one merge at a time per repo. A task on it is done then. Whether to merge with an
+    /// agent still at work is the caller's to ask: it's refused unless `allow_live` says it was.
+    pub fn merge_review(&self, r: &MergeReview, now: i64) -> Res<String> {
+        let lock = self.repo_lock(&r.repo);
+        let _one_at_a_time = lock.lock().unwrap();
+        if !r.allow_live && self.db(|c| store::run_open_on_branch(c, &r.repo, &r.branch))?.is_some() {
+            return Err(format!("An agent is still running on {}", r.branch));
+        }
+        let sha = gitops::merge(&gitops::Merge { repo: &r.repo, target: &r.target, branch: &r.branch, expected_tip: &r.expected_tip, squash: r.squash, message: &r.message })?;
+        self.db(|c| store::task_mark_merged(c, &r.repo, &r.branch, &sha, now))?;
+        Ok(sha)
+    }
+
+    /// Remove a merged branch and its worktree. Its runs end with it, and their prompt files go.
+    pub fn cleanup_review(&self, repo: &str, target: &str, branch: &str, now: i64) -> Res<()> {
+        let lock = self.repo_lock(repo);
+        let _one_at_a_time = lock.lock().unwrap();
+        let merged_here = self.db(|c| store::branch_was_merged(c, repo, branch))?;
+        gitops::cleanup(repo, target, branch, merged_here)?;
+        let shells: Vec<String> = self.db(|c| store::run_list(c, repo))?.into_iter().filter(|r| r.branch == branch).map(|r| r.shell_id).collect();
+        {
+            let mut tracks = self.tracks.lock().unwrap();
+            for s in &shells {
+                tracks.remove(s);
+                let _ = std::fs::remove_dir_all(self.dir.join("runs").join(s));
+            }
+        }
+        self.db(|c| {
+            store::run_end_on_branch(c, repo, branch, "cleaned_up", now)?;
+            store::task_clear_work(c, repo, branch, now)
+        })
+    }
+
     /// Advance every live run with how its shell is now; returns what happened, for `record`. Whichever window's poll this
     /// is, it's one step, under one lock.
     pub fn observe(&self, now: Instant, presence: impl Fn(&str) -> Presence) -> Vec<(i64, RunEvent)> {
@@ -241,6 +274,18 @@ pub async fn run_list(app: AppHandle, repo: String) -> Res<Vec<store::Run>> {
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MergeReview {
+    pub repo: String,
+    pub target: String,
+    pub branch: String,
+    pub expected_tip: String,
+    pub squash: bool,
+    pub message: String,
+    pub allow_live: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AddComment {
     pub repo: String,
     pub branch: String,
@@ -323,6 +368,21 @@ pub async fn commit_remaining(app: AppHandle, repo: String, branch: String, mess
 }
 
 #[tauri::command]
+pub async fn review_mergeable(app: AppHandle, repo: String, target: String, tip: String) -> Res<gitops::Mergeable> {
+    with(app, move |_| gitops::mergeable(&repo, &target, &tip)).await
+}
+
+#[tauri::command]
+pub async fn review_merge(app: AppHandle, req: MergeReview) -> Res<String> {
+    change(app, move |f| f.merge_review(&req, now_ms())).await
+}
+
+#[tauri::command]
+pub async fn review_cleanup(app: AppHandle, repo: String, target: String, branch: String) -> Res<()> {
+    change(app, move |f| f.cleanup_review(&repo, &target, &branch, now_ms())).await
+}
+
+#[tauri::command]
 pub async fn repo_settings_get(app: AppHandle, repo: String) -> Res<store::RepoSettings> {
     with(app, move |f| f.db(|c| store::settings_get(c, &repo))).await
 }
@@ -335,12 +395,13 @@ pub async fn repo_settings_set(app: AppHandle, repo: String, settings: store::Re
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use std::io::Write;
     use std::process::Command;
     use std::time::Duration;
 
     pub(super) struct Fixture {
         pub(super) forum: Shared,
-        dir: PathBuf,
+        pub(super) dir: PathBuf,
         pub(super) repo: String,
     }
     impl Fixture {
@@ -440,6 +501,131 @@ pub(super) mod tests {
         let f = Fixture::new("nobranch");
         assert!(on_branch(&f, "main", "one").unwrap_err().contains("branch of its own"));
         assert!(on_branch(&f, "nope", "two").unwrap_err().contains("no branch nope"));
+    }
+
+    fn commit_in(dir: &str, file: &str) {
+        std::fs::write(Path::new(dir).join(file), "x\n").unwrap();
+        for args in [&["add", file][..], &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "work"]] {
+            assert!(Command::new("git").args(args).current_dir(dir).status().unwrap().success());
+        }
+    }
+    fn tip_of(f: &Fixture, branch: &str) -> String {
+        crate::git_sync(&f.repo, &["rev-parse".into(), branch.into()]).unwrap().trim().to_string()
+    }
+    fn merge_req(f: &Fixture, branch: &str, tip: String) -> MergeReview {
+        MergeReview { repo: f.repo.clone(), target: "main".into(), branch: branch.into(), expected_tip: tip, squash: false, message: "In it goes".into(), allow_live: false }
+    }
+
+    #[test]
+    fn the_whole_loop_task_run_commit_merge_clean_up() {
+        let f = Fixture::new("loop");
+        assert!(Command::new("git").args(["config", "user.name", "T"]).current_dir(&f.repo).status().unwrap().success());
+        assert!(Command::new("git").args(["config", "user.email", "t@example.invalid"]).current_dir(&f.repo).status().unwrap().success());
+        assert!(Command::new("git").args(["config", "commit.gpgsign", "false"]).current_dir(&f.repo).status().unwrap().success());
+        let t = f.task("All of it");
+        let s = f.start(t.id, "one").unwrap();
+        commit_in(&s.run.worktree, "done.txt");
+        let tip = tip_of(&f, &s.run.branch);
+
+        // Still running: refused, unless that was asked about
+        assert!(f.forum.merge_review(&merge_req(&f, &s.run.branch, tip.clone()), 9).unwrap_err().contains("still running"));
+        let sha = f.forum.merge_review(&MergeReview { allow_live: true, ..merge_req(&f, &s.run.branch, tip) }, 9).unwrap();
+
+        let task = f.forum.db(|c| store::task_get(c, t.id)).unwrap();
+        assert_eq!((task.state.as_str(), task.merged_sha.as_deref()), ("done", Some(sha.as_str())));
+        assert!(Path::new(&f.repo).join("done.txt").exists());
+
+        let prompt = Path::new(&s.prompt_path).to_path_buf();
+        f.forum.cleanup_review(&f.repo, "main", &s.run.branch, 10).unwrap();
+        assert!(!Path::new(&s.run.worktree).exists());
+        assert!(!gitops::branch_exists(&f.repo, &s.run.branch));
+        assert!(!prompt.exists());
+        let task = f.forum.db(|c| store::task_get(c, t.id)).unwrap();
+        assert_eq!((task.branch, task.worktree, task.merged_sha.as_deref()), (None, None, Some(sha.as_str())));
+        let run = f.forum.db(|c| store::run_list(c, &f.repo)).unwrap().remove(0);
+        assert_eq!(run.end_reason.as_deref(), Some("cleaned_up"));
+        assert!(f.forum.observe(Instant::now(), |_| Presence::NoShell).is_empty(), "no longer tracked");
+    }
+
+    #[test]
+    fn a_failed_merge_leaves_the_task_open() {
+        let f = Fixture::new("merge-fail");
+        let t = f.task("Not yet");
+        let s = f.start(t.id, "one").unwrap();
+        commit_in(&s.run.worktree, "done.txt");
+        let req = MergeReview { expected_tip: "0000000".into(), allow_live: true, ..merge_req(&f, &s.run.branch, String::new()) };
+        assert!(f.forum.merge_review(&req, 9).is_err());
+        let task = f.forum.db(|c| store::task_get(c, t.id)).unwrap();
+        assert_eq!((task.state.as_str(), task.merged_sha), ("open", None));
+    }
+
+    #[test]
+    fn merges_into_one_repo_happen_one_at_a_time() {
+        let f = Fixture::new("merge-many");
+        for (k, v) in [("user.name", "T"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")] {
+            assert!(Command::new("git").args(["config", k, v]).current_dir(&f.repo).status().unwrap().success());
+        }
+        let reqs: Vec<MergeReview> = (0..6)
+            .map(|i| {
+                let s = f.start(f.task(&format!("Work {i}")).id, &format!("shell-{i}")).unwrap();
+                commit_in(&s.run.worktree, &format!("file-{i}.txt"));
+                let tip = tip_of(&f, &s.run.branch);
+                MergeReview { allow_live: true, ..merge_req(&f, &s.run.branch, tip) }
+            })
+            .collect();
+        let handles: Vec<_> = reqs.into_iter().map(|r| {
+            let forum = f.forum.clone();
+            std::thread::spawn(move || forum.merge_review(&r, 9))
+        }).collect();
+        for h in handles {
+            h.join().unwrap().expect("each merge goes in, none races another");
+        }
+        for i in 0..6 {
+            assert!(Path::new(&f.repo).join(format!("file-{i}.txt")).exists());
+        }
+        assert_eq!(crate::git_sync(&f.repo, &["status".into(), "--porcelain".into()]).unwrap(), "");
+    }
+
+    /// The launch as the app types it: into a login shell through a real terminal, before the shell is ready for it. A prompt
+    /// on the command line could be cut short there; one read from a file must arrive whole, quotes and all.
+    #[test]
+    fn a_long_prompt_reaches_the_agent_whole_through_a_real_terminal() {
+        use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+        let f = Fixture::new("pty");
+        let prompt = format!("It's \"quoted\" $HOME `date`\nsecond line\n{}", "long line of the task. ".repeat(250));
+        assert!(prompt.len() > 5000);
+        let s = f.forum.start_run(StartRun { task_id: Some(f.task("Long").id), branch: None, repo: f.repo.clone(), base: "main".into(), agent: "claude".into(), shell_id: "pty".into(), prompt: prompt.clone() }, 1).unwrap();
+
+        // Stands in for an agent: writes down what it was given
+        let got = f.dir.join("got.txt");
+        let stub = f.dir.join("claude");
+        std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", got.display())).unwrap();
+        assert!(Command::new("chmod").arg("+x").arg(&stub).status().unwrap().success());
+
+        let pair = native_pty_system().openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 }).unwrap();
+        let mut cmd = CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into()));
+        cmd.arg("-l");
+        cmd.cwd(&s.run.worktree);
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        // Output has to be read for the shell to get anywhere
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        std::thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+        let mut writer = pair.master.take_writer().unwrap();
+        // At once, as Terminal.svelte does, and as the launch line taskLaunch builds
+        write!(writer, "{} \"$(cat '{}')\"\r", stub.display(), s.prompt_path).unwrap();
+        writer.flush().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let arrived = loop {
+            match std::fs::read_to_string(&got) {
+                Ok(text) if text.len() >= prompt.len() => break text,
+                _ if Instant::now() > deadline => panic!("the agent never got its prompt"),
+                _ => std::thread::sleep(Duration::from_millis(100)),
+            }
+        };
+        let _ = child.kill();
+        assert_eq!(arrived, prompt);
     }
 
     #[test]

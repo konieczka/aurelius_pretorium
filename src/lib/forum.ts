@@ -54,7 +54,7 @@ export type RepoSettings = { setupCmd: string; checks: { name: string; command: 
 /** A task's latest run. `runs` come latest first. */
 export const latestRun = (runs: Run[], taskId: number) => runs.find((r) => r.taskId === taskId);
 
-export type TaskStatusId = "draft" | "starting" | "working" | "needs-you" | "your-turn" | "interrupted" | "didnt-start" | "ready" | "stopped" | "merged" | "done" | "dropped";
+export type TaskStatusId = "draft" | "starting" | "working" | "needs-you" | "your-turn" | "interrupted" | "didnt-start" | "conflicts" | "ready" | "stopped" | "merged" | "done" | "dropped";
 const STATUS_LABELS: Record<TaskStatusId, string> = {
   draft: "Draft",
   starting: "Starting",
@@ -63,6 +63,7 @@ const STATUS_LABELS: Record<TaskStatusId, string> = {
   "your-turn": "Your turn",
   interrupted: "Interrupted",
   "didnt-start": "Didn't start",
+  conflicts: "Conflicts",
   ready: "Ready",
   stopped: "Stopped",
   merged: "Merged",
@@ -71,8 +72,9 @@ const STATUS_LABELS: Record<TaskStatusId, string> = {
 };
 
 /** What to show for a task, worked out fresh each time: only its being open, done or dropped is stored. An agent idle at
- * its prompt hasn't finished, it's waiting for you: "Your turn". `changed`: its branch has work main doesn't. */
-export function taskStatus(task: Task, run: Run | undefined, shell: Pick<Shell, "agent" | "busy" | "attention" | "asking"> | undefined, changed: boolean) {
+ * its prompt hasn't finished, it's waiting for you: "Your turn". `changed`: its branch has work main doesn't. `conflicted`: that
+ * work conflicts with main. */
+export function taskStatus(task: Task, run: Run | undefined, shell: Pick<Shell, "agent" | "busy" | "attention" | "asking"> | undefined, changed: boolean, conflicted = false) {
   const id = ((): TaskStatusId => {
     if (task.state === "done") return task.mergedSha ? "merged" : "done";
     if (task.state === "dropped") return "dropped";
@@ -84,6 +86,7 @@ export function taskStatus(task: Task, run: Run | undefined, shell: Pick<Shell, 
     }
     if (run.endReason === "interrupted") return "interrupted";
     if (run.endReason === "never_started") return "didnt-start";
+    if (conflicted) return "conflicts";
     return changed ? "ready" : "stopped";
   })();
   return { id, label: STATUS_LABELS[id] };
@@ -195,6 +198,22 @@ export function checkRows(configured: { name: string; command: string }[], check
   });
 }
 
+/** Whether a branch would merge, as the backend's pre-check has it. */
+export type Mergeable = { conflicts: string[]; targetAt: string | null; targetDirty: boolean };
+
+/** Why a merge can't go ahead now, in words, or null if it can. Conflicts have their own part of the box. */
+export function mergeBlock(m: Mergeable, uncommitted: number, hasCommits: boolean, hasWork = true) {
+  if (!hasCommits) return "This branch is gone.";
+  if (!hasWork && !uncommitted) return "Nothing to merge yet: this branch has no commits main doesn't.";
+  if (uncommitted) return `This branch has ${uncommitted} uncommitted file${uncommitted === 1 ? "" : "s"}, which wouldn't be part of the merge. Commit them first.`;
+  if (m.targetDirty) return `${m.targetAt} has uncommitted changes, and the merge would happen there. Commit or stash them, then merge.`;
+  return null;
+}
+
+/** What an agent is told to do about conflicts. On its own branch, so unlike conflictPrompt's mid-merge handoff this one finishes. */
+export const resolvePrompt = (main: string, files: string[]) =>
+  `This branch conflicts with ${main} in: ${files.join(", ")}. Merge ${main} into this branch, resolve every conflict by working out what each side intended and keeping both, check that the project still builds and its tests pass, and commit the merge here. Don't push, and don't merge into ${main}.`;
+
 export type Head = { name: string; tip: string; time: number; subject: string };
 export const HEAD_FORMAT = "%(refname:short)%09%(objectname)%09%(committerdate:unix)%09%(subject)";
 
@@ -251,6 +270,8 @@ export function forumLists(heads: Head[], unmerged: Set<string>, worktrees: Work
   const branches: Head[] = [];
   for (const h of heads) {
     if (h.name === main) continue;
+    // Merged here: squashed work still looks unmerged to git, and isn't anything to do
+    if (tasks.some((t) => t.branch === h.name && t.mergedSha)) continue;
     const task = tasks.find((t) => t.branch === h.name && t.state === "open") ?? null;
     const worktree = worktrees.find((w) => w.branch === h.name)?.path ?? task?.worktree ?? null;
     const ahead = unmerged.has(h.name);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { checkRows, checkState, dirtyCount, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
+import { checkRows, checkState, dirtyCount, mergeBlock, resolvePrompt, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
 
 test("a project is a repo's main checkout, however many of its worktrees are open", () => {
   const repos = {
@@ -168,4 +168,34 @@ test("checks are configured a line each, keeping colons in commands", () => {
   ]);
   const list = [{ name: "a", command: "x:y" }, { name: "b", command: "z" }];
   expect(parseCheckLines(formatCheckLines(list))).toEqual(list);
+});
+
+test("a merge says why it can't go ahead", () => {
+  const ok = { conflicts: [], targetAt: "/r", targetDirty: false };
+  expect(mergeBlock(ok, 0, true)).toBeNull();
+  expect(mergeBlock(ok, 2, true)).toContain("2 uncommitted files");
+  expect(mergeBlock(ok, 1, true)).toContain("1 uncommitted file,");
+  expect(mergeBlock({ ...ok, targetDirty: true }, 0, true)).toContain("/r has uncommitted changes");
+  expect(mergeBlock(ok, 0, false)).toContain("gone");
+  expect(mergeBlock(ok, 0, true, false)).toContain("Nothing to merge yet");
+  expect(mergeBlock(ok, 1, true, false)).toContain("uncommitted file"); // that's what to do first
+});
+
+test("work that conflicts with main says so once its agent has stopped", () => {
+  const ended = run({ endedAt: 5, endReason: "agent_exited" });
+  expect(taskStatus(task("b"), ended, undefined, true, true).id).toBe("conflicts");
+  expect(taskStatus(task("b"), run(), shell({ busy: true }), true, true).id).toBe("working"); // still at it
+});
+
+test("a task merged here doesn't come back, though squashed work still looks unmerged to git", () => {
+  const merged = { ...task("t", "done"), mergedSha: "abc" };
+  expect(names(forumLists([head("t")], new Set(["t"]), [{ path: "/w", branch: "t" }], "main", [merged], {}))).toEqual({ reviews: [], branches: [] });
+});
+
+test("an agent resolving conflicts is told to finish the merge on its own branch only", () => {
+  const p = resolvePrompt("main", ["a.ts", "b.ts"]);
+  expect(p).toContain("a.ts, b.ts");
+  expect(p).toContain("Merge main into this branch");
+  expect(p).toContain("commit the merge");
+  expect(p).toContain("don't merge into main");
 });

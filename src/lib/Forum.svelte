@@ -121,7 +121,7 @@
     {#if !project}
       <p class="empty">Open a git repository to see its tasks and reviews here.</p>
     {:else if forum.review && data}
-      <ReviewPage at={repo} main={data.main} branch={forum.review} tip={review?.tip ?? loose?.tip ?? ""} worktree={review?.worktree ?? null} dirty={review?.dirty ?? 0} task={review?.task ?? null} runs={data.runs} onchange={look} />
+      <ReviewPage at={repo} main={data.main} mainTip={data.mainTip} branch={forum.review} tip={review?.tip ?? loose?.tip ?? ""} worktree={review?.worktree ?? null} dirty={review?.dirty ?? 0} task={review?.task ?? data.tasks.find((t) => t.branch === forum.review) ?? null} runs={data.runs} onchange={look} />
     {:else}
       <div class="tabs" role="tablist">
         {#each tabs as t (t.id)}

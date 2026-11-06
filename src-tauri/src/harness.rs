@@ -83,7 +83,7 @@ fn in_fixtures(path: &str) -> bool {
 /// What the tests' pages may ask git: reading, and nothing that writes a file or runs a program. The harness answers any
 /// page in the browser (see the CORS headers above), so `git -c alias.x=!cmd` must not get through.
 fn git_allowed(args: &[String]) -> bool {
-    const READS: &[&str] = &["for-each-ref", "worktree", "status", "merge-base", "rev-parse", "diff", "rev-list", "log", "show", "symbolic-ref", "branch"];
+    const READS: &[&str] = &["for-each-ref", "worktree", "status", "merge-base", "rev-parse", "diff", "rev-list", "log", "show", "symbolic-ref", "branch"]; // and the merge pre-check, in the backend
     let writes = |a: &String| a.starts_with("--output") || a.starts_with("--ext-diff") || a.starts_with("--textconv") || a.starts_with("--exec");
     let reads = match args.first().map(String::as_str) {
         Some("worktree") => args.get(1).is_some_and(|s| s == "list"),
@@ -184,6 +184,15 @@ async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
         "check_latest" => json(the_forum().db(|c| store::check_latest(c, &s("repo")))),
         "check_log" => json(the_forum().check_log(n("id"))),
         "commit_remaining" if in_fixtures(&s("repo")) => json(the_forum().commit_remaining(&s("repo"), &s("branch"), &s("message"))),
+        "review_mergeable" if in_fixtures(&s("repo")) => json(forum::gitops::mergeable(&s("repo"), &s("target"), &s("tip"))),
+        "review_merge" => {
+            let req: forum::MergeReview = arg(&a, "req")?;
+            if !in_fixtures(&req.repo) {
+                return Err("The e2e harness only merges in the fixtures".into());
+            }
+            json(the_forum().merge_review(&req, forum::now_ms()))
+        }
+        "review_cleanup" if in_fixtures(&s("repo")) => json(the_forum().cleanup_review(&s("repo"), &s("target"), &s("branch"), forum::now_ms())),
         "repo_settings_get" => json(the_forum().db(|c| store::settings_get(c, &s("repo")))),
         "repo_settings_set" => {
             let settings: store::RepoSettings = arg(&a, "settings")?;

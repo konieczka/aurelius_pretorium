@@ -190,6 +190,21 @@ pub fn task_set_work(conn: &Connection, id: i64, branch: &str, worktree: &str, n
     task_get(conn, id)
 }
 
+/// A task's work went in: it's done, and remembers the commit.
+pub fn task_mark_merged(conn: &Connection, repo: &str, branch: &str, sha: &str, now: i64) -> Res<()> {
+    conn.execute("UPDATE tasks SET state = 'done', merged_sha = ?3, updated_at = ?4 WHERE repo = ?1 AND branch = ?2 AND state = 'open'", params![repo, branch, sha, now]).map(|_| ()).map_err(err)
+}
+
+/// Whether the work on `branch` was merged here, for a task. Squashing leaves git no way to tell.
+pub fn branch_was_merged(conn: &Connection, repo: &str, branch: &str) -> Res<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM tasks WHERE repo = ?1 AND branch = ?2 AND merged_sha IS NOT NULL)", [repo, branch], |r| r.get(0)).map_err(err)
+}
+
+/// A task's branch and worktree are gone: it keeps its record, and its merged commit.
+pub fn task_clear_work(conn: &Connection, repo: &str, branch: &str, now: i64) -> Res<()> {
+    conn.execute("UPDATE tasks SET branch = NULL, worktree = NULL, updated_at = ?3 WHERE repo = ?1 AND branch = ?2", params![repo, branch, now]).map(|_| ()).map_err(err)
+}
+
 /// An agent's stint at some work: its shell, and when it came and went. What it's doing right now isn't here: the
 /// terminals say that (`pty_status`), and it would go stale.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -430,6 +445,11 @@ pub fn check_latest(conn: &Connection, repo: &str) -> Res<Vec<Check>> {
 /// A branch's latest result of each check.
 pub fn check_list(conn: &Connection, repo: &str, branch: &str) -> Res<Vec<Check>> {
     checks_where(conn, "repo = ?1 AND branch = ?2", &[repo, branch])
+}
+
+/// Runs on a branch end because it's being cleaned away.
+pub fn run_end_on_branch(conn: &Connection, repo: &str, branch: &str, reason: &str, now: i64) -> Res<()> {
+    conn.execute("UPDATE runs SET ended_at = ?3, end_reason = ?4 WHERE repo = ?1 AND branch = ?2 AND ended_at IS NULL", params![repo, branch, now, reason]).map(|_| ()).map_err(err)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -45,19 +45,24 @@ async function startAgent(target: Target, base: string | null, prompt: string, l
 export const runTask = (task: Task, main: string | null, onstarted: () => void) =>
   startAgent({ taskId: task.id, repo: task.repo }, main, taskPrompt(task), task.title, onstarted).catch(fail);
 
-/** Tell the agent on this branch what the review found: pasted in when it's next ready, if one is running, else a new one
- * is started on it, told the task as well. The comments then count as sent. */
-export async function sendFeedback(o: { repo: string; main: string | null; branch: string; task: Task | null; live: Run | null; comments: Comment[]; onchange: () => void }) {
+type Tell = { repo: string; main: string | null; branch: string; task: Task | null; live: Run | null; text: string; onchange: () => void };
+
+/** Tell the agent on this branch something: pasted in when it's next ready, if one is running, else a new one is started on it,
+ * told the task as well. Returns whether it was told. */
+export async function tellAgent(o: Tell) {
   try {
-    const text = feedbackText(o.comments);
-    let sent = true;
-    if (o.live) typeIntoAgent(o.live.shellId, o.live.agent, [{ when: "ready", keys: [paste(text), "\r"] }]);
-    else if (o.task) sent = await startAgent({ taskId: o.task.id, repo: o.repo }, o.main, `${taskPrompt(o.task)}\n\n${text}`, o.task.title, o.onchange);
-    else sent = await startAgent({ branch: o.branch, repo: o.repo }, o.main, `You're working on the branch ${o.branch}, in a worktree of its own. Commit your work here as you go. Don't merge or push it.\n\n${text}`, o.branch, o.onchange);
-    if (!sent) return;
-    await invoke("comment_mark_sent", { ids: o.comments.map((c) => c.id) });
-    o.onchange();
+    if (o.live) return typeIntoAgent(o.live.shellId, o.live.agent, [{ when: "ready", keys: [paste(o.text), "\r"] }]), true;
+    if (o.task) return await startAgent({ taskId: o.task.id, repo: o.repo }, o.main, `${taskPrompt(o.task)}\n\n${o.text}`, o.task.title, o.onchange);
+    return await startAgent({ branch: o.branch, repo: o.repo }, o.main, `You're working on the branch ${o.branch}, in a worktree of its own. Commit your work here as you go. Don't merge or push it.\n\n${o.text}`, o.branch, o.onchange);
   } catch (e) {
     await fail(e);
+    return false;
   }
+}
+
+/** Tell the agent on this branch what the review found. The comments then count as sent. */
+export async function sendFeedback(o: Omit<Tell, "text"> & { comments: Comment[] }) {
+  if (!(await tellAgent({ ...o, text: feedbackText(o.comments) }))) return;
+  await invoke("comment_mark_sent", { ids: o.comments.map((c) => c.id) }).catch(fail);
+  o.onchange();
 }

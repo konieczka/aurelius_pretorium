@@ -72,7 +72,7 @@
     {#each data.tasks as t (t.id)}
       {@const run = latestRun(data.runs, t.id)}
       {@const live = run && !run.endedAt ? run : null}
-      {@const status = taskStatus(t, run, run ? shells.all[run.shellId] : undefined, aheadOf(t))}
+      {@const status = taskStatus(t, run, run ? shells.all[run.shellId] : undefined, aheadOf(t), !!t.branch && data.conflicted.has(t.branch))}
       <li class:closed={t.state !== "open"} data-task={t.title}>
         <span class="status {status.id}" data-status={status.id}>{status.label}</span>
         <span class="main">
@@ -85,6 +85,7 @@
           {:else if t.state === "open"}
             <button type="button" class="btn" onclick={() => runTask(t, data.main, onchange)} aria-label="Run T-{t.num}"><Play size={13} strokeWidth={1.5} />{run ? "Run again" : "Run"}</button>
           {/if}
+          {#if t.mergedSha && t.branch}<button type="button" class="btn" onclick={() => openReview(t.branch!)} aria-label="Clean up T-{t.num}">Clean up</button>{/if}
           {#if reviewable(t)}<button type="button" class="btn" onclick={() => openReview(t.branch!)} aria-label="Review T-{t.num}">Review</button>{/if}
           {#if t.state === "open" && !live}
             <button type="button" class="icon-btn" onclick={() => setState(t, "dropped")} title="Drop this task: its branch and worktree stay" aria-label="Drop T-{t.num}"><X size={14} strokeWidth={1.5} /></button>
@@ -184,6 +185,10 @@
   /* What needs you stands out, as in Fleet. The rest stays quiet. */
   .status.needs-you {
     color: oklch(0.6 0.17 50);
+    font-weight: 600;
+  }
+  .status.conflicts {
+    color: var(--diff-del-gutter);
     font-weight: 600;
   }
   .status.ready {

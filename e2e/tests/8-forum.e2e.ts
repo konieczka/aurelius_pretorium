@@ -263,3 +263,70 @@ test("checks say whether they vouch for the work as it is; committing the rest m
   await browser.locator(".tabs [role=tab]").filter({ hasText: "Commits" }).tap();
   await expect(browser.locator(".review .commits")).toContainText("Keep the notes");
 });
+
+const gitIn = (browser: Browser, cwd: string, args: string[]) =>
+  browser.evaluate(
+    async ([cwd, args]) => {
+      const r = await fetch("http://127.0.0.1:7811/invoke/git", { method: "POST", body: JSON.stringify({ cwd, args }) });
+      return (await r.json()) as string;
+    },
+    [cwd, args] as const,
+  );
+const repoPath = (browser: Browser) => browser.evaluate(() => document.querySelector(".forum .project")!.getAttribute("title")!);
+const mergeState = (browser: Browser, state: string) => browser.locator(`.merge-box [data-merge="${state}"]`);
+
+test("a branch that conflicts with main says where, and can't be merged", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  await browser.locator(".tabs [role=tab]").filter({ hasText: "Branches" }).tap();
+  await screen.getByRole("button", "Review clash").tap();
+  await expect(mergeState(browser, "conflicts")).toContainText("Conflicts with main in README.md");
+  await expect(browser.locator(".merge-box button").filter({ hasText: "Have an agent resolve them" })).toBeVisible();
+  await expect(browser.locator(".merge-box button").filter({ hasText: "Merge" })).toHaveCount(0);
+});
+
+test("reviewed work merges into main, and its worktree and branch can then go", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  const repo = await repoPath(browser);
+  await browser.locator(`.forum li[data-branch="agent/T-1-auth"] button`).tap();
+  await expect(mergeState(browser, "ready")).toContainText("Can merge into main");
+  await expect(browser.locator(".merge-box")).toContainText("not passed"); // the slow one was stopped, the bad one failed
+  await expect(browser.locator(".merge-box")).toContainText(`Merges in ${repo}`);
+
+  await browser.locator(".merge-box button.primary").tap();
+  await browser.locator(".box input").fill("Bring in the login");
+  await browser.keyboard.press("Enter");
+  await expect(mergeState(browser, "merged")).toContainText("Merged into main");
+
+  // Really in main, and its checkout has it
+  expect((await gitIn(browser, repo, ["log", "-1", "--format=%s", "main"])).trim()).toBe("Bring in the login");
+  expect(await gitIn(browser, repo, ["show", "main:src/auth.ts"])).toContain("signed in");
+  expect((await gitIn(browser, repo, ["status", "--porcelain"])).trim()).toBe("");
+
+  await browser.locator(".merge-box button").filter({ hasText: "Remove worktree and branch" }).tap();
+  await expect(browser.locator(".review")).toBeHidden();
+  await expect(browser.locator(`.forum li[data-branch="agent/T-1-auth"]`)).toHaveCount(0);
+  const worktrees = await gitIn(browser, repo, ["worktree", "list", "--porcelain"]);
+  expect(worktrees).not.toContain("harbor-agent-T-1-auth");
+  expect(await gitIn(browser, repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])).not.toContain("agent/T-1-auth");
+});
+
+test("a task whose agent has committed nothing has nothing to merge", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  await createTask(browser, screen, "Full loop");
+  const row = (more = "") => inRow(browser, "Full loop", more);
+  await row("button").filter({ hasText: "Run" }).tap();
+  await browser.locator(".box [role=option]").filter({ hasText: "Claude" }).tap();
+  await expect(browser.locator(".war-dock")).toBeVisible();
+  const shell = (await shellOpened(browser))!;
+  await setShell(browser, shell.id, shell.cwd, { busy: true });
+  await expect(row("[data-status]")).toHaveText("Working");
+  await setShell(browser, shell.id, shell.cwd, {});
+  await expect(row("[data-status]")).toHaveText("Your turn");
+  await screen.getByRole("button", "Close the side terminal").tap();
+
+  await row("button").filter({ hasText: "Review" }).tap();
+  await expect(browser.locator(".review h2")).toContainText("full-loop");
+  await expect(browser.locator(".review")).toContainText("Nothing of its own");
+  await expect(mergeState(browser, "blocked")).toContainText("Nothing to merge yet");
+  await expect(browser.locator(".merge-box button.primary")).toBeDisabled();
+});
