@@ -196,12 +196,12 @@
     const id = tabId;
     // `dark` picks Grok's theme: it's the one agent that doesn't take it from the terminal.
     invoke<boolean>("pty_open", { id, cwd, cols: term.cols, rows: term.rows, dark: theme.dark, onData })
-      .then((spawned) => {
+      .then(async (spawned) => {
         e.ready = true;
         // A fresh shell for a tab that had an agent running: start it again.
         const tab = L.findTab(app.root, id);
         const t = tab ? tab.pane.tabs[tab.index] : own; // a tab of another workspace, opened beside the War Table
-        const agent = spawned && !pending.has(id) && t && relaunchCommand(t);
+        const agent = spawned && !pending.has(id) && t && (await relaunchCommand(t));
         const data = pending.get(id) ?? (agent ? agent + "\r" : "");
         if (data) pending.delete(id), write(data);
       })

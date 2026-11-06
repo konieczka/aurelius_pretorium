@@ -3,9 +3,11 @@ import * as L from "./layout";
 import { allTabs, app, refreshRepoIfStale, repoKey } from "./state.svelte";
 import type { Provider } from "./usageStats";
 import { turnDone, type Turn } from "./agentTurn";
+import { resumeCommand, type Resume } from "./taskLaunch";
 
 // Coding agents running in terminals. A term tab's `agent` is the agent its shell last had in the foreground; it's
-// saved with the layout, so a shell started fresh for the tab (app relaunch, workspace reopened) starts it again.
+// saved with the layout, so a shell started fresh for the tab (app relaunch, workspace reopened) starts it again, back
+// in the session it was in if the backend knows it (see resume.rs).
 // Its `cwd` likewise follows the shell's working directory, or its agent's (which may move into another worktree).
 
 /** Agent command (what the backend reports) -> its provider, for the tab's name and icon. */
@@ -33,10 +35,11 @@ export const activity = $state<Record<string, "busy" | "attention">>({});
 const starting = new Map<string, number>();
 
 /** Command to type into a fresh shell for tab `t`, if it had an agent running. */
-export function relaunchCommand(t: L.Tab) {
+export async function relaunchCommand(t: L.Tab) {
   if (t.kind !== "term" || !t.agent) return null;
   starting.set(t.id, Date.now() + 20_000);
-  return t.agent;
+  const session = await invoke<Resume | null>("agent_resume", { id: t.id }).catch(() => null);
+  return resumeCommand(t.agent, session, t.cwd) ?? t.agent;
 }
 
 /** What to type into an agent: "ready" once it's up and its screen has settled, "done" once it has worked and

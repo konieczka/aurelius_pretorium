@@ -82,6 +82,7 @@ pub struct Transcript {
     path: PathBuf,
     len: u64,            // the transcript's length when last read: unchanged, so is `cwd`
     cwd: Option<String>, // the last one it records
+    pub session: Option<(String, String)>, // the session it's in and where it started, once there's a transcript to go back to
 }
 
 impl Transcript {
@@ -105,6 +106,7 @@ impl Transcript {
             };
             *self = Transcript { path, ..Default::default() };
         }
+        self.session = Some((session, launched));
         let meta = std::fs::metadata(&self.path).ok()?;
         // A resumed session: what it recorded before is where the last process was, not where this one is.
         let at = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
