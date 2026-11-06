@@ -357,6 +357,10 @@ pub(crate) fn edit_toml(text: &str, edits: &[Edit]) -> Res<String> {
 pub(crate) fn edit_json(text: &str, edits: &[Edit]) -> Res<String> {
     let src = if text.trim().is_empty() { "{}\n" } else { text };
     let root = CstRootNode::parse(src, &ParseOptions::default()).map_err(err)?;
+    // Setting a key would swap a list or a scalar for a new object, losing what's there.
+    if root.value().is_some() && root.object_value().is_none() {
+        return Err("The file's top level isn't an object, so it was left alone.".into());
+    }
     for e in edits {
         let Some((last, parents)) = e.key.split_last() else { continue };
         let mut obj: CstObject = root.object_value_or_set();
@@ -475,6 +479,24 @@ fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
 }
 
+/// `GROK_THEME` for a new shell in `project`, matching the app's theme. Grok's default is a fixed dark theme, and on
+/// macOS it never asks the terminal and ignores COLORFGBG and GROK_APPEARANCE. None once a theme was chosen (`/theme`
+/// saves it in the config), or if a config doesn't parse: Grok's to report. Set when the shell opens, so one that
+/// outlives a theme switch passes on the old value; Grok paints its own background, so it stays readable.
+pub(crate) fn grok_theme(project: &Path, dark: bool) -> Option<&'static str> {
+    grok_theme_in(&home(), project, dark)
+}
+
+fn grok_theme_in(home: &Path, project: &Path, dark: bool) -> Option<&'static str> {
+    for path in [home.join(".grok/config.toml"), project.join(".grok/config.toml")] {
+        let config = parse(&read(&path).ok()?, Format::Toml).ok()?;
+        if !config["ui"]["theme"].is_null() {
+            return None;
+        }
+    }
+    Some(if dark { "dark" } else { "light" })
+}
+
 #[tauri::command]
 pub async fn agent_configs(project: String) -> Res<Scan> {
     tauri::async_runtime::spawn_blocking(move || scan(&home(), Path::new(&project))).await.map_err(err)
@@ -537,6 +559,41 @@ mod tests {
         );
         let out = edit_json(&out, &[edit("permissions.defaultMode", None), edit("missing.key", None)]).unwrap();
         assert_eq!(parse(&out, Format::Jsonc).unwrap(), json!({ "model": "sonnet", "permissions": { "allow": [] }, "effortLevel": "high" }));
+    }
+
+    #[test]
+    fn grok_follows_the_app_only_where_no_theme_was_chosen() {
+        let dir = std::env::temp_dir().join(format!("pretorium-grok-theme-test-{}", std::process::id()));
+        let (home, project) = (dir.join("home"), dir.join("project"));
+        std::fs::create_dir_all(home.join(".grok")).unwrap();
+        std::fs::create_dir_all(project.join(".grok")).unwrap();
+        let global = home.join(".grok/config.toml");
+        let local = project.join(".grok/config.toml");
+
+        assert_eq!(grok_theme_in(&home, &project, true), Some("dark"), "no configs");
+        assert_eq!(grok_theme_in(&home, &project, false), Some("light"));
+
+        std::fs::write(&global, "[ui]\nyolo = true\n").unwrap();
+        assert_eq!(grok_theme_in(&home, &project, false), Some("light"), "no theme in it");
+
+        std::fs::write(&global, "[ui]\ntheme = \"tokyonight\"\n").unwrap();
+        assert_eq!(grok_theme_in(&home, &project, false), None, "chosen globally");
+
+        std::fs::write(&global, "").unwrap();
+        std::fs::write(&local, "[ui]\ntheme = \"grokday\"\n").unwrap();
+        assert_eq!(grok_theme_in(&home, &project, true), None, "chosen for the project");
+
+        std::fs::write(&local, "").unwrap();
+        std::fs::write(&global, "[ui\n").unwrap();
+        assert_eq!(grok_theme_in(&home, &project, true), None, "doesn't parse");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn json_edits_refuse_a_root_that_is_not_an_object() {
+        for text in ["[]", "[{\"model\": \"opus\"}]", "3"] {
+            assert!(edit_json(text, &[edit("model", Some(json!("sonnet")))]).is_err(), "{text}");
+        }
     }
 
     #[test]

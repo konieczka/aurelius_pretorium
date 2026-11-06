@@ -5,7 +5,7 @@ import { expect } from "e2e";
 
 type Screen = Parameters<Parameters<typeof test>[1]>[0]["screen"];
 type Terms = Record<string, { onData: { onmessage: (buf: ArrayBuffer) => void } }>;
-type Calls = { cmd: string; args: { data?: string } | null }[];
+type Calls = { cmd: string; args: { data?: string; dark?: boolean } | null }[];
 
 /** What the program in a terminal prints: the newest one's, or the `nth` opened. */
 const print = (browser: Browser, text: string, nth = -1) =>
@@ -38,6 +38,12 @@ const reports = (browser: Browser) =>
       .map((c) => (c.cmd === "pty_write" ? c.args?.data : undefined))
       .filter((d) => d?.startsWith("\x1b[?997;"))
       .map((d) => (d === "\x1b[?997;1n" ? "dark" : "light")),
+  );
+
+/** The theme each shell was opened with: Grok's is set from it. */
+const openedDark = (browser: Browser) =>
+  browser.evaluate(() =>
+    (window as unknown as { __e2eCalls: Calls }).__e2eCalls.filter((c) => c.cmd === "pty_open").map((c) => c.args?.dark),
   );
 
 async function openTerminal(browser: Browser, screen: Screen, first = true) {
@@ -106,4 +112,13 @@ test("a terminal in a tab behind another answers with the theme's background", a
   await print(browser, "\x1b]11;?\x07", 0);
   await settle();
   expect((await answers(browser, "\x1b]11;")).map(darkBg)).toEqual([true, false]);
+});
+
+test("a new shell is opened with the current theme", async ({ app, screen, browser }) => {
+  await browser.emulateMedia({ colorScheme: "light" });
+  await app.open("/e2e");
+  await openTerminal(browser, screen);
+  await browser.emulateMedia({ colorScheme: "dark" });
+  await openTerminal(browser, screen, false);
+  await expect.poll(() => openedDark(browser)).toEqual([false, true]);
 });

@@ -20,7 +20,8 @@
       if (cmd === "pty_open") terms[a.id] = { onData: a.onData, cols: a.cols, rows: a.rows };
       if (cmd === "pty_resize" && terms[a.id]) Object.assign(terms[a.id], { cols: a.cols, rows: a.rows });
       if (!served.test(cmd)) {
-        calls.push({ cmd, args: cmd === "pty_write" ? args : null });
+        // pty_open's args (the theme a new shell is opened with) are read by the theme tests.
+        calls.push({ cmd, args: cmd === "pty_write" || cmd === "pty_open" ? args : null });
         return null;
       }
       const r = await fetch(`${harness}/invoke/${cmd}`, { method: "POST", body: JSON.stringify(args ?? {}) });
