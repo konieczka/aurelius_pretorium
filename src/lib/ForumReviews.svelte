@@ -1,12 +1,19 @@
 <script lang="ts">
   import { FolderGit2, GitPullRequest } from "@lucide/svelte";
+  import { shells } from "./agents.svelte";
   import { fmtSpan } from "./fleet";
+  import { checkRows, checksSummary, reviewStatus, type Review } from "./forum";
   import type { ForumData } from "./forumGit";
   import { openReview } from "./forumView.svelte";
 
   let { data }: { data: ForumData } = $props();
   const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);
   const plural = (n: number, s: string) => `${n} ${s}${n === 1 ? "" : "s"}`;
+  const statusOf = (r: Review) => {
+    const live = data.runs.find((x) => x.branch === r.branch && !x.endedAt);
+    return reviewStatus(live, live && shells.all[live.shellId], data.conflicted.has(r.branch));
+  };
+  const checksOf = (r: Review) => checksSummary(checkRows(data.configured, data.checks.filter((c) => c.branch === r.branch), r.tip, r.dirty));
 </script>
 
 {#if !data.reviews.length}
@@ -15,6 +22,8 @@
   <ul>
     {#each data.reviews as r (r.branch)}
       {@const size = data.sizes[r.branch]}
+      {@const status = statusOf(r)}
+      {@const checks = checksOf(r)}
       <li data-branch={r.branch}>
         <button type="button" onclick={() => openReview(r.branch)}>
           <span class="glyph"><GitPullRequest size={15} strokeWidth={1.5} /></span>
@@ -27,6 +36,8 @@
             </span>
           </span>
           <span class="side">
+            {#if status}<span class="status {status.id}" data-status={status.id}>{status.label}</span>{/if}
+            {#if checks}<span class="checks {checks.state}" data-checks={checks.state}>{checks.label}</span>{/if}
             {#if r.dirty}<span class="dirty">{plural(r.dirty, "uncommitted file")}</span>{/if}
             {#if size}<span class="add">+{size.added}</span><span class="del">-{size.removed}</span>{/if}
           </span>
@@ -101,8 +112,23 @@
     gap: 8px;
     font-size: 12px;
   }
-  .dirty {
+  .dirty,
+  .status,
+  .checks {
     color: var(--muted-foreground);
+  }
+  /* What needs you stands out, as in Fleet and the Tasks tab. The rest stays quiet. */
+  .status.needs-you {
+    color: oklch(0.6 0.17 50);
+    font-weight: 600;
+  }
+  .status.conflicts,
+  .checks.failed {
+    color: var(--diff-del-gutter);
+    font-weight: 600;
+  }
+  .checks.passed {
+    color: var(--diff-add-gutter);
   }
   .add {
     color: var(--diff-add-gutter);

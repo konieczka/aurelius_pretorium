@@ -71,6 +71,21 @@ const STATUS_LABELS: Record<TaskStatusId, string> = {
   dropped: "Dropped",
 };
 
+type ShellNow = Pick<Shell, "agent" | "busy" | "attention" | "asking">;
+
+/** What a live run's agent is up to, from its terminal. */
+function liveStatus(shell: ShellNow | undefined): TaskStatusId {
+  if (!shell?.agent) return "starting";
+  if (shell.asking || shell.attention) return "needs-you";
+  return shell.busy ? "working" : "your-turn";
+}
+
+/** A review's line in the list: what its agent is doing, if one is running, else whether it conflicts. */
+export function reviewStatus(live: Run | undefined, shell: ShellNow | undefined, conflicted: boolean) {
+  const id = live ? liveStatus(shell) : conflicted ? "conflicts" : null;
+  return id && { id, label: STATUS_LABELS[id] };
+}
+
 /** What to show for a task, worked out fresh each time: only its being open, done or dropped is stored. An agent idle at
  * its prompt hasn't finished, it's waiting for you: "Your turn". `changed`: its branch has work main doesn't. `conflicted`: that
  * work conflicts with main. */
@@ -79,11 +94,7 @@ export function taskStatus(task: Task, run: Run | undefined, shell: Pick<Shell, 
     if (task.state === "done") return task.mergedSha ? "merged" : "done";
     if (task.state === "dropped") return "dropped";
     if (!run) return "draft";
-    if (!run.endedAt) {
-      if (!shell?.agent) return "starting";
-      if (shell.asking || shell.attention) return "needs-you";
-      return shell.busy ? "working" : "your-turn";
-    }
+    if (!run.endedAt) return liveStatus(shell);
     if (run.endReason === "interrupted") return "interrupted";
     if (run.endReason === "never_started") return "didnt-start";
     if (conflicted) return "conflicts";
@@ -213,6 +224,17 @@ export function mergeBlock(m: Mergeable, uncommitted: number, hasCommits: boolea
 /** What an agent is told to do about conflicts. On its own branch, so unlike conflictPrompt's mid-merge handoff this one finishes. */
 export const resolvePrompt = (main: string, files: string[]) =>
   `This branch conflicts with ${main} in: ${files.join(", ")}. Merge ${main} into this branch, resolve every conflict by working out what each side intended and keeping both, check that the project still builds and its tests pass, and commit the merge here. Don't push, and don't merge into ${main}.`;
+
+/** A branch's checks in a few words for the list, or null if the repo has none. The worst of them is what's said. */
+export function checksSummary(rows: { state: CheckRowState }[]) {
+  if (!rows.length) return null;
+  const count = (s: CheckRowState) => rows.filter((r) => r.state === s).length;
+  const of = (n: number, what: string) => `${n} check${n === 1 ? "" : "s"} ${what}`;
+  if (count("failed")) return { state: "failed" as const, label: of(count("failed"), "failed") };
+  if (count("running")) return { state: "running" as const, label: of(count("running"), "running") };
+  if (count("passed") === rows.length) return { state: "passed" as const, label: rows.length === 1 ? "Check passed" : "Checks passed" };
+  return { state: "pending" as const, label: of(rows.length - count("passed"), "to run") };
+}
 
 export type Head = { name: string; tip: string; time: number; subject: string };
 export const HEAD_FORMAT = "%(refname:short)%09%(objectname)%09%(committerdate:unix)%09%(subject)";

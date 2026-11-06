@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { checkRows, checkState, dirtyCount, mergeBlock, resolvePrompt, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
+import { checkRows, checksSummary, checkState, reviewStatus, dirtyCount, mergeBlock, resolvePrompt, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
 
 test("a project is a repo's main checkout, however many of its worktrees are open", () => {
   const repos = {
@@ -198,4 +198,23 @@ test("an agent resolving conflicts is told to finish the merge on its own branch
   expect(p).toContain("Merge main into this branch");
   expect(p).toContain("commit the merge");
   expect(p).toContain("don't merge into main");
+});
+
+test("a review's line says what its agent is doing, else if it conflicts, else nothing", () => {
+  expect(reviewStatus(run(), shell({ busy: true }), true)?.label).toBe("Working"); // still at it
+  expect(reviewStatus(run(), shell({ asking: "question" }), false)?.label).toBe("Needs you");
+  expect(reviewStatus(run(), undefined, false)?.label).toBe("Starting");
+  expect(reviewStatus(undefined, undefined, true)?.label).toBe("Conflicts");
+  expect(reviewStatus(undefined, undefined, false)).toBeNull();
+});
+
+test("a branch's checks come down to the worst of them", () => {
+  const of = (...states: Parameters<typeof checksSummary>[0][number]["state"][]) => checksSummary(states.map((state) => ({ state })));
+  expect(of()).toBeNull();
+  expect(of("passed")?.label).toBe("Check passed");
+  expect(of("passed", "passed")?.label).toBe("Checks passed");
+  expect(of("passed", "failed", "failed", "running")?.label).toBe("2 checks failed");
+  expect(of("passed", "running")?.label).toBe("1 check running");
+  expect(of("passed", "stale", "not-run")).toEqual({ state: "pending", label: "2 checks to run" });
+  expect(of("stopped")?.state).toBe("pending");
 });

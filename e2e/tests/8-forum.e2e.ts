@@ -131,9 +131,10 @@ test("a task starts as a draft, and running it opens its agent in a worktree of 
   await expect(browser.locator(".war-dock")).toBeVisible();
   await screen.getByRole("button", "Close the side terminal").tap();
 
-  // It's a review now, under its task's title
+  // It's a review now, under its task's title, saying what its agent is doing
   await browser.locator(".tabs [role=tab]").filter({ hasText: "Reviews" }).tap();
   await expect(browser.locator(".forum ul")).toContainText("Add billing");
+  await expect(browser.locator(".forum li").filter({ hasText: "Add billing" })).toContainText("Your turn");
 });
 
 test("a setup command runs before the agent", async ({ app, browser, screen }) => {
@@ -262,6 +263,10 @@ test("checks say whether they vouch for the work as it is; committing the rest m
   // The commit is on the branch
   await browser.locator(".tabs [role=tab]").filter({ hasText: "Commits" }).tap();
   await expect(browser.locator(".review .commits")).toContainText("Keep the notes");
+
+  // The list has the worst of its checks at a glance
+  await screen.getByRole("button", "Back to the list").tap();
+  await expect(browser.locator(`.forum li[data-branch="agent/T-1-auth"] [data-checks]`)).toHaveText("1 check failed");
 });
 
 const gitIn = (browser: Browser, cwd: string, args: string[]) =>
