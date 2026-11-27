@@ -4,10 +4,9 @@
   // every window hears it, and the one you're in shows it (else the one you were in last, for when you come back).
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import * as L from "./layout";
   import { agentProvider, shells } from "./agents.svelte";
   import { cleanTitle } from "./fleet";
-  import { app } from "./state.svelte";
+  import { app, onScreen as visibleTabs } from "./state.svelte";
   import { tabsIn, ws } from "./workspaces.svelte";
 
   type Cue = "ask" | "done";
@@ -37,8 +36,8 @@
   if (document.hasFocus()) note("focusedWindow", label), note("lastWindow", label);
   const mine = () => document.hasFocus() || (!read("focusedWindow") && read("lastWindow") === label);
 
-  /** On screen here: the active tab of one of this window's panes. */
-  const onScreen = (id: string) => L.panes(app.root).some((p) => p.tabs[p.active]?.id === id);
+  /** On screen here: one of this window's panes, not minimized. */
+  const onScreen = (id: string) => visibleTabs().some((t) => t.id === id);
 
   listen<{ id: string; cue: Cue }>("agent-cue", ({ payload: { id, cue } }) => {
     if (!mine() || onScreen(id)) return;
@@ -86,7 +85,7 @@
     showTab(n.ws, n.tab);
   }
   const where = (n: Notice) =>
-    n.ws !== ws.active ? nameOf(n.ws) : app.minimized.some((m) => m.tab.id === n.tab) ? "Minimized" : "Behind another tab";
+    n.ws !== ws.active ? nameOf(n.ws) : app.board.hidden.includes(n.tab) ? "Minimized" : "Out of view";
   const who = (n: Notice) => (agentProvider[n.agent] ? providerName[agentProvider[n.agent]] : n.agent || "Terminal");
 </script>
 

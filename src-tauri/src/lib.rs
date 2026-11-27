@@ -1323,7 +1323,7 @@ pub fn run() {
                     &item("key:t", "New Terminal", "CmdOrCtrl+T")?, &item("key:shift+t", "New Browser Tab", "CmdOrCtrl+Shift+T")?,
                     &item("key:n", "New Note", "CmdOrCtrl+N")?, &P::separator(h)?,
                     &item("key:o", "Open Folder…", "CmdOrCtrl+O")?, &item("key:p", "Open Recent…", "CmdOrCtrl+P")?, &P::separator(h)?,
-                    &item("key:w", "Close Tab", "CmdOrCtrl+W")?,
+                    &item("key:w", "Close Pane", "CmdOrCtrl+W")?,
                 ])?,
                 &Submenu::with_items(h, "Edit", true, &[
                     &P::undo(h, None)?, &P::redo(h, None)?, &P::separator(h)?,
@@ -1331,7 +1331,7 @@ pub fn run() {
                 ])?,
                 &Submenu::with_items(h, "View", true, &[
                     &item("reload", "Reload", "CmdOrCtrl+R")?, &item("force-reload", "Force Reload", "CmdOrCtrl+Shift+R")?, &P::separator(h)?,
-                    &item("key:b", "Toggle Sidebar", "CmdOrCtrl+B")?, &item("key:shift+y", "War Table", "CmdOrCtrl+Shift+Y")?, &item("key:d", "Split Right", "CmdOrCtrl+D")?, &item("key:shift+d", "Split Down", "CmdOrCtrl+Shift+D")?, &P::separator(h)?,
+                    &item("key:b", "Toggle Sidebar", "CmdOrCtrl+B")?, &item("key:shift+y", "War Table", "CmdOrCtrl+Shift+Y")?, &P::separator(h)?,
                     &item("key:l", "Open Location", "CmdOrCtrl+L")?, &item("key:[", "Back", "CmdOrCtrl+[")?, &item("key:]", "Forward", "CmdOrCtrl+]")?, &P::separator(h)?,
                     &item("zoom-reset", "Actual Size", "CmdOrCtrl+0")?, &item("zoom-in", "Zoom In", "CmdOrCtrl+=")?, &item("zoom-out", "Zoom Out", "CmdOrCtrl+-")?,
                 ])?,

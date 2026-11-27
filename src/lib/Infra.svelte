@@ -140,7 +140,7 @@
   const recipeDetail = (r: Recipe) => [rel(r.dir), r.command].filter(Boolean).join(" · ");
 
   function start(r: Recipe) {
-    launched[key(r)] = { tab: runInTerminal(r.dir, r.command, "rightmost"), at: Date.now() };
+    launched[key(r)] = { tab: runInTerminal(r.dir, r.command), at: Date.now() };
   }
   async function startMore() {
     const v = await pick("Start a dev server", starts.more.map((r) => ({ label: r.name, detail: recipeDetail(r), value: key(r) })));

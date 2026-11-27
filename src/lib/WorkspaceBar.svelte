@@ -12,7 +12,8 @@
   import { toggleWar, war } from "./warView.svelte";
   import { forum, toggleForum } from "./forumView.svelte";
   import { activity, shells } from "./agents.svelte";
-  import { app, arrangePanes, toggleSidebar } from "./state.svelte";
+  import { app, setPreset, toggleSidebar } from "./state.svelte";
+  import { PRESETS, type Preset } from "./layout";
   import { pick } from "./QuickPick.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
@@ -67,6 +68,21 @@
   }
 
   // Closed workspaces can be deleted from here (open ones from their tab's menu).
+  const PRESET_NAMES: Record<Preset, string> = { auto: "Auto", cols: "Side by side", main: "Main + stack", grid: "Grid", focus: "Focus" };
+  const PRESET_DETAIL: Record<Preset, string> = {
+    auto: "Two side by side, three as main + stack, more as a grid",
+    cols: "Every pane a column",
+    main: "The focused pane large on the left, the rest stacked beside it",
+    grid: "Rows and columns, as square as it gets",
+    focus: "Only the focused pane; the rest wait in the status bar",
+  };
+
+  /** How the panes are tiled (⌥⌘1…5). */
+  async function layoutMenu() {
+    const v = await pick("Layout", PRESETS.map((p, i) => ({ label: PRESET_NAMES[p], detail: PRESET_DETAIL[p], hint: `${p === app.board.preset ? "current · " : ""}⌥⌘${i + 1}`, value: p })));
+    if (v) setPreset(v as Preset);
+  }
+
   async function add() {
     const v = await pick("Open a folder as a workspace, or reopen one", [
       { label: "+ Open folder…", hint: "⌘O", value: "\0new" },
@@ -207,7 +223,7 @@
   </div>
   <span class="drag" data-tauri-drag-region></span>
   <div class="dock glass">
-  <button class="icon-btn" onclick={arrangePanes} title="Auto-arrange panes" aria-label="Auto-arrange panes">
+  <button class="icon-btn" onclick={layoutMenu} title="Layout: {PRESET_NAMES[app.board.preset]}" aria-label="Layout">
     <LayoutGrid size={14} strokeWidth={1.5} />
   </button>
   <button class="icon-btn" onclick={cycleTheme} title="Theme: {modes[theme.mode].label} (next: {modes[nextMode[theme.mode]].label})" aria-label="Theme: {modes[theme.mode].label}">

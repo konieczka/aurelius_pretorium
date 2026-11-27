@@ -2,7 +2,7 @@
   import "../app.css";
   import { ArrowDown, ArrowUp, ChevronsDownUp, Eye, EyeOff, FilePlus, Files, GitBranch, FolderOpen, FolderPlus, FolderRoot, RefreshCw, Rows2, Server, Columns2, UnfoldHorizontal } from "@lucide/svelte";
   import { zoom } from "$lib/zoom";
-  import Node from "$lib/Node.svelte";
+  import Board from "$lib/Board.svelte";
   import StatusBar from "$lib/StatusBar.svelte";
   import QuickPick, { pick } from "$lib/QuickPick.svelte";
   import Toast from "$lib/Toast.svelte";
@@ -39,7 +39,7 @@
   import Forum from "$lib/Forum.svelte";
   import { closeSettings, settings, toggleSettings } from "$lib/settingsView.svelte";
   import {
-    app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, refreshRepo, repoKey, scopeDir, setScope, splitFocused, startCreate, toggleFleet, toggleSidebar,
+    app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, refreshRepo, repoKey, scopeDir, setPreset, setScope, startCreate, toggleFleet, toggleSidebar,
     isShown, showMode, sidebarModes, toggleSidebarRows, toggleUnfold, type SidebarMode,
   } from "$lib/state.svelte";
 
@@ -47,8 +47,7 @@
   // A shortcut pressed while a browser tab's page had the keyboard comes through the app menu (see lib.rs): it acts
   // as if pressed here, on that tab's pane.
   getCurrentWebviewWindow().listen<{ key: string; shift: boolean; browser: string | null }>("shortcut", ({ payload: p }) => {
-    const f = p.browser && L.findTab(app.root, p.browser);
-    if (f) (app.focused = f.pane.id), (f.pane.active = f.index);
+    if (p.browser && L.findTab(app.board, p.browser)) app.focused = p.browser;
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: p.key, metaKey: true, shiftKey: p.shift, bubbles: true }));
   });
   initUpdates();
@@ -142,6 +141,8 @@
       k === "w" && war.open ? closeWar :
       k === "w" && forum.open ? closeForum :
       k === "s" && agents.open ? saveAgentFile :
+      // ⌥⌘1…5: layout presets (by key position: ⌥ turns the digits into other characters)
+      e.altKey && /^Digit[1-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1]) :
       k === "t" && e.shiftKey ? () => openBrowser() :
       k === "t" ? newTerminal :
       // Elsewhere ⌘L, ⌘[ and ⌘] are the editor's (select line, indent)
@@ -149,7 +150,6 @@
       k === "[" && t?.kind === "web" ? () => browserGo(t.id, -1) :
       k === "]" && t?.kind === "web" ? () => browserGo(t.id, 1) :
       k === "n" ? newNote :
-      k === "d" ? () => splitFocused(e.shiftKey ? "col" : "row") :
       k === "w" ? () => t && closeTab(t.id) :
       k === "s" ? () => t?.kind === "file" && saveEditor(t.id) :
       k === "e" ? () => t?.kind === "file" && hasPreview(t.path) && (t.preview = !t.preview) :
@@ -260,7 +260,7 @@
       </div>
     </aside>
     <!-- The Usage, Skills, MCP, Agents, Settings and War Table views stand in for the panes; they stay mounted (terminals keep running) -->
-    <main class:away={usage.open || skills.open || mcp.open || agents.open || settings.open || war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Node bind:node={app.root} /></main>
+    <main class:away={usage.open || skills.open || mcp.open || agents.open || settings.open || war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /></main>
     {#if usage.open}<Usage />{:else if skills.open}<Skills />{:else if mcp.open}<Mcp />{:else if agents.open}<AgentSettings />{:else if settings.open}<Settings />{:else if war.open}<WarTable />{:else if forum.open}<Forum />{/if}
     <StatusBar />
   </div>

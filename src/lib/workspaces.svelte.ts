@@ -26,12 +26,14 @@ import { paletteOverride, resolvePalette, type Palette } from "./palette";
 //   "workspaces"  [{id, name, palette?}] in creation order; any window writes it (create / rename / delete /
 //                 per-workspace palette). `palette` is that workspace's own colour scheme; absent = the global
 //                 palette (theme.svelte.ts) is its fallback.
-//   "ws:<id>"     {folder, root, focused, minimized?, drafts?}; written only by the window that has it open. drafts = unsaved
-//                 editor text (tab id -> text) carried while the workspace isn't shown in any window
+//   "ws:<id>"     {v: 2, folder, board, focused, drafts?}; written only by the window that has it open. drafts = unsaved
+//                 editor text (tab id -> text) carried while the workspace isn't shown in any window. Before v2 (no
+//                 `v`): {folder, root, focused, minimized?}, a tree of split panes holding tabs; migrated on load.
 //   "win:<label>" {open, active}: a window's workspace tabs. Removed when the window is closed, kept on quit,
 //                 so on the next launch the main window reopens the others.
 type Meta = { id: string; name: string; palette?: Palette };
-type Layout = { folder: string; root: L.Split; focused: string; minimized?: L.Minimized[]; drafts?: Record<string, string> };
+type Layout = { v: 2; folder: string; board: L.Board; focused: string; drafts?: Record<string, string> };
+const fresh = (folder: string, tabs: L.Tab[] = []): Layout => ({ v: 2, folder, board: L.board(tabs), focused: tabs[0]?.id ?? "" });
 type Win = { open: string[]; active: string };
 
 // Storage is read back defensively: anything malformed is dropped rather than breaking the window.
@@ -47,14 +49,18 @@ const loadMeta = (): Meta[] => {
   });
 };
 function loadLayout(id: string): Layout | null {
-  const l = load<Partial<Layout> | null>("ws:" + id, null);
-  if (l) L.dropRetired(l.root);
-  if (!l || !L.isRoot(l.root)) return null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const l = load<any>("ws:" + id, null);
+  if (!l || typeof l !== "object") return null;
+  const old = l.v === 2 ? null : L.migrate(l.root, l.minimized, l.focused); // a layout from before boards
+  // An old one whose panes can't be read still keeps its folder (it starts empty); a broken new one is dropped.
+  const board = old ? old.board : l.v === 2 ? L.readBoard(l.board) : L.board();
+  if (!board) return null;
   return {
+    v: 2,
     folder: typeof l.folder === "string" ? l.folder : "",
-    root: l.root,
-    focused: typeof l.focused === "string" ? l.focused : "",
-    minimized: Array.isArray(l.minimized) ? l.minimized.filter(L.isMinimized) : [],
+    board,
+    focused: old ? old.focused : typeof l.focused === "string" ? l.focused : "",
     drafts: l.drafts && typeof l.drafts === "object" ? l.drafts : undefined,
   };
 }
@@ -75,8 +81,8 @@ const win = getCurrentWindow();
 const held = new Map<string, Layout>(); // this window's open but inactive workspaces
 
 const saveMeta = () => store.set("workspaces", JSON.stringify(ws.all));
-const snapshot = (): Layout => ({ folder: app.workspace, root: app.root, focused: app.focused, minimized: app.minimized });
-const tabsOf = (l: Layout) => [...L.panes(l.root).flatMap((p) => p.tabs), ...(l.minimized ?? []).map((m) => m.tab)];
+const snapshot = (): Layout => ({ v: 2, folder: app.workspace, board: app.board, focused: app.focused });
+const tabsOf = (l: Layout) => l.board.items;
 export const nameOf = (id: string) => ws.all.find((m) => m.id === id)?.name ?? "";
 
 /** Workspace `id`'s own palette, or undefined when it follows the global palette. */
@@ -119,13 +125,12 @@ export function ownerWindow(id: string) {
 export function activate(id: string) {
   if (id === ws.active) return;
   if (ws.active) held.set(ws.active, snapshot()), save();
-  const l = held.get(id) ?? loadLayout(id) ?? { folder: app.workspace, root: L.rootWith(L.pane()), focused: "" };
+  const l = held.get(id) ?? loadLayout(id) ?? fresh(app.workspace);
   held.delete(id);
   for (const [tab, text] of Object.entries(l.drafts ?? {})) queueDraft(tab, text);
   if (!ws.open.includes(id)) ws.open.push(id);
   ws.active = id;
-  app.root = l.root;
-  app.minimized = l.minimized ?? [];
+  app.board = l.board;
   app.focused = l.focused;
   if (l.folder) openWorkspace(l.folder); // also seeds a terminal into an empty layout
   else app.workspace = "";
@@ -161,7 +166,7 @@ export async function showTab(id: string, tabId: string) {
 function reveal(tabId: string) {
   closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeWar(), closeForum(); // the panes come back from a full-page view
 
-  if (app.minimized.some((m) => m.tab.id === tabId)) restoreTab(tabId);
+  if (app.board.hidden.includes(tabId)) restoreTab(tabId);
   else activateTab(tabId);
   setTimeout(() => focusTerm(tabId)); // a terminal that was already its pane's active one doesn't remount (and focus)
 }
@@ -183,7 +188,7 @@ export function createWorkspace(folder = "") {
   while (ws.all.some((m) => m.name === `Workspace ${n}`)) n++;
   ws.all.push({ id, name: folder ? base(folder) : `Workspace ${n}` });
   saveMeta();
-  store.set("ws:" + id, JSON.stringify({ folder, root: L.rootWith(L.pane()), focused: "" }));
+  store.set("ws:" + id, JSON.stringify(fresh(folder)));
   activate(id);
 }
 
@@ -213,12 +218,10 @@ export function renameWorkspace(id: string, name: string) {
   if (id === ws.active) win.setTitle(m.name);
 }
 
-/** Add `tab` to a workspace's layout, in its focused pane. */
+/** Add `tab` to a workspace's layout, after its focused pane. */
 function addTo(l: Layout, tab: L.Tab) {
-  const all = L.panes(l.root);
-  const p = all.find((p) => p.id === l.focused) ?? all[0];
-  p.tabs.push(tab);
-  p.active = p.tabs.length - 1;
+  L.insertAfter(l.board, tab, l.focused);
+  l.focused = tab.id;
 }
 
 /** Hand `tab` to workspace `id`, wherever it is: active or in the background here, open in another window, or closed.
@@ -231,7 +234,7 @@ function deliver(id: string, tab: L.Tab, draft?: string) {
   if (h) return addTo(h, tab), store.set("ws:" + id, JSON.stringify(h)); // held ones are saved only when left
   const other = ownerWindow(id);
   if (other) return void emitTo(other, "adopt-tab", { id, tab, draft });
-  const l = loadLayout(id) ?? { folder: tab.kind === "term" ? tabOwner(tab) : "", root: L.rootWith(L.pane()), focused: "" };
+  const l = loadLayout(id) ?? fresh(tab.kind === "term" ? tabOwner(tab) : "");
   addTo(l, tab);
   if (draft !== undefined) l.drafts = { ...l.drafts, [tab.id]: draft };
   store.set("ws:" + id, JSON.stringify(l));
@@ -240,12 +243,12 @@ function deliver(id: string, tab: L.Tab, draft?: string) {
 /** Move a tab of the active workspace to workspace `to` ("" = a new one, opened in the background here). A terminal's
  * shell keeps running and re-attaches there. */
 export function moveTabTo(tabId: string, to: string) {
-  const f = L.findTab(app.root, tabId);
+  const f = L.findTab(app.board, tabId);
   if (!f) return;
-  const tab = $state.snapshot(f.pane.tabs[f.index]) as L.Tab;
+  const tab = $state.snapshot(f) as L.Tab;
   const draft = tab.kind === "file" ? draftOf(tab.id) : undefined; // unsaved edits go with it
-  L.closeTab(app.root, tabId);
-  if (!L.panes(app.root).some((p) => p.id === app.focused)) app.focused = L.panes(app.root)[0].id;
+  const next = L.remove(app.board, tabId);
+  if (app.focused === tabId) app.focused = next;
   dispose(tab, false);
   if (to) return deliver(to, tab, draft);
   const id = L.uid();
@@ -253,8 +256,7 @@ export function moveTabTo(tabId: string, to: string) {
   while (ws.all.some((m) => m.name === `Workspace ${n}`)) n++;
   ws.all.push({ id, name: `Workspace ${n}` });
   saveMeta();
-  const fresh = L.pane([tab]);
-  const l = { folder: (tab.kind === "term" ? tabOwner(tab) : "") || app.workspace, root: L.rootWith(fresh), focused: fresh.id };
+  const l = fresh((tab.kind === "term" ? tabOwner(tab) : "") || app.workspace, [tab]);
   held.set(id, l);
   store.set("ws:" + id, JSON.stringify(l));
   ws.open.push(id);
@@ -462,10 +464,9 @@ function init() {
     const id = L.uid();
     const folder = store.get("workspace") ?? "";
     const legacy = load<unknown>("layout", load<unknown>("layout:" + folder, null));
-    const root = L.isRoot(legacy) ? legacy : L.rootWith(L.pane());
     ws.all = [{ id, name: "Workspace 1" }];
     saveMeta();
-    store.set("ws:" + id, JSON.stringify({ folder, root, focused: "" }));
+    store.set("ws:" + id, JSON.stringify({ folder, root: legacy, focused: "" })); // migrated when it's loaded
     store.set("win:main", JSON.stringify({ open: [id], active: id }));
   }
   // The main window always opens on launch, even if it was closed before quitting: then it becomes one of the windows

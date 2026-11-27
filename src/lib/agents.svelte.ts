@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import * as L from "./layout";
-import { allTabs, app, refreshRepoIfStale, repoKey } from "./state.svelte";
+import { allTabs, app, onScreen, refreshRepoIfStale, repoKey } from "./state.svelte";
 import type { Provider } from "./usageStats";
 import { turnDone, type Turn } from "./agentTurn";
 import { resumeCommand, type Resume } from "./taskLaunch";
@@ -86,8 +86,8 @@ function runScripts(found: Record<string, Shell>, now: number) {
   }
 }
 
-/** Tabs on screen here: the active tab of each pane, if this window has focus. */
-const inView = () => (document.hasFocus() ? L.panes(app.root).flatMap((p) => p.tabs[p.active]?.id ?? []) : []);
+/** Tabs on screen here (panes not minimized), if this window has focus. */
+const inView = () => (document.hasFocus() ? onScreen().map((t) => t.id) : []);
 
 let branchesAt = 0;
 
