@@ -57,6 +57,9 @@
   const x = $derived(spot.edge === "left" ? INSET : spot.edge === "right" ? w - INSET - SIZE : along(w));
   const y = $derived(spot.edge === "top" ? INSET : spot.edge === "bottom" ? h - INSET - SIZE : along(h));
   const keep = () => store.set("createButton", JSON.stringify(spot));
+  // It slides when moved, but not into its first place (from the corner, before the area was measured).
+  let placed = $state(false);
+  $effect(() => void (w && h && !placed && requestAnimationFrame(() => (placed = true))));
 
   let press: { x: number; y: number } | null = null;
   let dragging = $state(false);
@@ -141,6 +144,7 @@
   {#if dragging}<div class="track"></div>{/if}
   <button
     class="fab"
+    class:placed
     class:open
     style:transform="translate({x}px, {y}px)"
     onpointerdown={down}
@@ -171,7 +175,7 @@
         </span>
         <kbd>A</kbd>
       </div>
-      <button class="item main" role="menuitem" onclick={() => make("term")}><span class="ico"><SquareTerminal size={16} strokeWidth={1.5} /></span><span class="two"><span>New terminal</span><small>In the folder below</small></span><kbd>T</kbd></button>
+      <button class="item main" role="menuitem" onclick={() => make("term")}><span class="ico"><SquareTerminal size={16} strokeWidth={1.5} /></span><span class="two"><span>New terminal</span><small>{places.length > 1 ? "In the folder below" : "In the focused pane's repo"}</small></span><kbd>T</kbd></button>
       <button class="item main" role="menuitem" onclick={() => make("note")}><span class="ico"><NotebookPen size={16} strokeWidth={1.5} /></span><span class="two"><span>New note</span><small>Markdown; ⌘S saves it</small></span><kbd>N</kbd></button>
       <button class="item main" role="menuitem" onclick={() => make("web")}><span class="ico"><Globe size={16} strokeWidth={1.5} /></span><span class="two"><span>New browser</span><small>With this workspace's logins</small></span><kbd>B</kbd></button>
       {#if places.length > 1}
@@ -227,6 +231,8 @@
     box-shadow: 0 0 0 4px color-mix(in oklch, var(--surface) 70%, transparent), var(--sh-float);
     cursor: grab;
     touch-action: none;
+  }
+  .fab.placed {
     transition: transform var(--dur-base) var(--ease-out-quint);
   }
   .dragging .fab {
