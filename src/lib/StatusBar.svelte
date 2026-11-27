@@ -6,6 +6,7 @@
   import { app, closeTab, restoreTab } from "./state.svelte";
   import { activity, agentProvider } from "./agents.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
+  import { colorOf } from "./repos.svelte";
   import { tabLabel } from "./Pane.svelte";
   import type { Tab } from "./layout";
 
@@ -19,6 +20,8 @@
 
   const s = $derived(git.status);
   const folder = $derived(git.root.slice(git.root.lastIndexOf("/") + 1));
+  // The focused pane's repo (Source Control follows the focus), in its color
+  const color = $derived(colorOf(app.repos[git.root] ?? { root: git.root, branch: "", main: "" }));
 </script>
 
 <footer>
@@ -27,8 +30,8 @@
       <GitBranch size={13} strokeWidth={1.5} />{app.scopeRef}<span class="op">read-only</span>
     </button>
   {:else if git.root && s}
-    <button onclick={switchWorktree} title="Worktree: {git.root} (click to look at another, or create one)">
-      <FolderGit2 size={13} strokeWidth={1.5} />{folder}
+    <button onclick={switchWorktree} title="The focused pane's repo: {git.root} (click for its other worktrees, or create one)">
+      {#if color}<span class="repo-dot" style:background="var(--repo-{color})"></span>{:else}<FolderGit2 size={13} strokeWidth={1.5} />{/if}{folder}
     </button>
     <button class="glass" onclick={switchBranch} oncontextmenu={(e) => (e.preventDefault(), currentMenu())} title="Branch{s.upstream ? ` (tracking ${s.upstream})` : ''} (click to switch or create, right-click for merge, rebase, stash…)">
       <GitBranch size={13} strokeWidth={1.5} />{branchName()}{#if s.files.length}*{/if}{#if git.op}<span class="op">{git.op} in progress</span>{/if}
@@ -62,6 +65,12 @@
 </footer>
 
 <style>
+  .repo-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+  }
   /* Plane 0: pills on the field, no bar. The branch and minimized terminals are glass chips. */
   footer {
     grid-column: 1 / -1;

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { changes, conflicts, decoFor, parseStatus, staged, treeDecorations } from "./gitStatus";
+import { changes, conflicts, decoFor, deepestRoot, parseStatus, staged, treeDecorations } from "./gitStatus";
 
 // Real output (records joined by NUL), plus upstream/ab and a conflict record.
 const out = [
@@ -70,4 +70,13 @@ test("treeDecorations: committed branch changes are marked, the working tree's m
   expect(d.marks.get("/r/src/b.ts")).toBe("A");
   expect(decoFor(d, "/r", "/r/lib", true).mark).toBe("M");
   expect(d.marks.has("/r/gone.ts")).toBe(false);
+});
+
+test("a path belongs to the deepest repo containing it, not to a sibling with the same prefix", () => {
+  const roots = [{ root: "/w" }, { root: "/w/api" }, { root: "/w/api/vendor/lib" }, { root: "/w/app" }];
+  expect(deepestRoot(roots, "/w/api/src/a.ts")?.root).toBe("/w/api");
+  expect(deepestRoot(roots, "/w/api/vendor/lib/x.ts")?.root).toBe("/w/api/vendor/lib");
+  expect(deepestRoot(roots, "/w/api")?.root).toBe("/w/api");
+  expect(deepestRoot(roots, "/w/apps/x")?.root).toBe("/w"); // "apps" isn't inside "app"
+  expect(deepestRoot(roots, "/elsewhere")).toBeUndefined();
 });

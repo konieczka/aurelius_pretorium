@@ -27,7 +27,7 @@ pub struct Stats {
 
 const MAX_FILE: u64 = 1 << 20; // bigger than 1 MB: generated or data, not code
 const MAX_FILES: usize = 50_000;
-const SKIP_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "out", "vendor", "__pycache__", "venv", ".venv", "Pods", "DerivedData"];
+pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "out", "vendor", "__pycache__", "venv", ".venv", "Pods", "DerivedData"];
 
 /// Extension (or exact lowercase file name) -> language. Anything else that's text counts as "Other".
 fn language(path: &Path) -> Option<&'static str> {

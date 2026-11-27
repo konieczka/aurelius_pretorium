@@ -32,10 +32,9 @@ export type SidebarMode = "files" | "git" | "fleet" | "infra";
 const sidebarOrder: SidebarMode[] = ["fleet", "files", "git", "infra"];
 
 export const app = $state({
-  workspace: "", // the workspace's own folder: its name in the sidebar, and where Git and the tree look unless a scope says otherwise
-  scope: "", // folder (a worktree, usually) the Files and Source Control views show; "" = the workspace folder
+  workspace: "", // the workspace's folder, for good: the file tree's root
+  scope: "", // the checkout Source Control and the status bar are on: the focused pane's repo; "" = the workspace folder
   scopeRef: "", // a branch with no worktree, shown read-only from its commits; scope is then any checkout of the repo
-  scopeFollow: load<boolean>("scopeFollow", false), // the scope follows the repo of the focused terminal
   root: L.rootWith(L.pane()),
   minimized: [] as L.Minimized[], // terminal tabs parked in the status bar, oldest first
   recent: load<string[]>("recent", []), // opened folders, most recent first
@@ -62,15 +61,15 @@ export const app = $state({
   treeFocused: false, // last interaction was in the sidebar: ⌘Z / ⌘⌫ go to the tree, not the editor/terminal
 });
 
-/** The folder Files and Source Control show, and new terminals start in. */
+/** The checkout Source Control is on (the focused pane's repo), where new terminals start. */
 export const scopeDir = () => app.scope || app.workspace;
-/** Look at another worktree (or, with `ref`, at a branch that has none) without leaving the workspace: its layout, tabs
- * and terminals stay as they are. */
+/** Put Source Control on another checkout (or, with `ref`, on a branch that has none) without leaving the workspace: its
+ * layout, tabs and terminals stay as they are. The tree shows the workspace folder either way, unless a branch is shown. */
 export function setScope(dir: string, ref = "") {
-  const was = scopeDir();
+  const was = app.scopeRef ? scopeDir() : app.workspace;
   app.scope = dir === app.workspace ? "" : dir;
   app.scopeRef = ref;
-  if (scopeDir() !== was) {
+  if ((app.scopeRef ? scopeDir() : app.workspace) !== was) {
     app.selectedDir = scopeDir();
     app.selectedPath = "";
     app.creating = null;
@@ -81,14 +80,9 @@ export function setScope(dir: string, ref = "") {
 /** Review what an agent did: the sidebar's Source Control shows the checkout `folder` is in (its worktree). */
 export async function reviewFolder(folder: string) {
   await refreshRepo(folder);
-  setScopeFollow(false);
   setScope(app.repos[folder]?.root || folder);
   showMode("git", false, true);
   if (!app.sidebarOpen) toggleSidebar();
-}
-export function setScopeFollow(on: boolean) {
-  app.scopeFollow = on;
-  store.set("scopeFollow", String(on));
 }
 
 const under = (p: string, root: string) => p === root || p.startsWith(root + "/");
@@ -99,8 +93,9 @@ const tabPath = (t: L.Tab) => (t.kind === "term" ? t.cwd : t.kind === "web" ? ""
 /** Folder a tab belongs to ("" for an unsaved note or a web page). A terminal's follows its shell's `cd`. */
 export const tabOwner = (t: L.Tab) => (tabPath(t) ? ownerOf(tabPath(t), t.kind === "term") : "");
 /** Folder whose checkout (worktree / branch) a tab shows: a terminal's own directory, as an agent may have moved into
- * a worktree nested in the opened folder (e.g. .claude/worktrees/x); else the folder it belongs to. */
-export const repoKey = (t: L.Tab) => (t.kind === "term" ? t.cwd : tabOwner(t));
+ * a worktree nested in the opened folder (e.g. .claude/worktrees/x); a file's own folder, as the workspace folder may
+ * hold several repos; else the folder it belongs to. */
+export const repoKey = (t: L.Tab) => (t.kind === "term" ? t.cwd : t.kind === "file" || t.kind === "diff" ? t.path.slice(0, t.path.lastIndexOf("/")) || tabOwner(t) : tabOwner(t));
 /** Folder a tab belongs to, or "" when it's in the current workspace. */
 export function foreignOwner(t: L.Tab) {
   const p = tabPath(t);
@@ -413,7 +408,7 @@ const parent = (path: string) => path.slice(0, path.lastIndexOf("/"));
 const fail = (e: unknown) => message(String(e), { kind: "error" });
 
 export function startCreate(kind: "file" | "dir") {
-  const dir = app.selectedDir || scopeDir();
+  const dir = app.selectedDir || app.workspace;
   app.expanded[dir] = true;
   app.creating = { dir, kind };
 }
@@ -592,7 +587,7 @@ export const copyText = (text: string) => navigator.clipboard.writeText(text).th
 
 export async function deleteSelected() {
   const path = app.selectedPath;
-  if (!path || path === scopeDir()) return;
+  if (!path || path === app.workspace) return;
   const held = await softDelete(path);
   if (held) record({ kind: "delete", path, held });
 }
