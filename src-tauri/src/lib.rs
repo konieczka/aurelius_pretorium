@@ -1321,7 +1321,7 @@ pub fn run() {
                 &Submenu::with_items(h, "File", true, &[
                     &item("key:t", "New Terminal", "CmdOrCtrl+T")?, &item("key:shift+t", "New Browser Tab", "CmdOrCtrl+Shift+T")?,
                     &item("key:n", "New Note", "CmdOrCtrl+N")?, &P::separator(h)?,
-                    &item("key:o", "Open Folder…", "CmdOrCtrl+O")?, &item("key:p", "Switch Folder…", "CmdOrCtrl+P")?, &P::separator(h)?,
+                    &item("key:o", "Open Folder…", "CmdOrCtrl+O")?, &item("key:p", "Open Recent…", "CmdOrCtrl+P")?, &P::separator(h)?,
                     &item("key:w", "Close Tab", "CmdOrCtrl+W")?,
                 ])?,
                 &Submenu::with_items(h, "Edit", true, &[

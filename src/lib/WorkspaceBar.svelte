@@ -18,7 +18,7 @@
   import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
   import { zoomLevel } from "./zoom";
   import {
-    activate, closeWorkspace, createWorkspace, deleteWorkspace, moveWorkspace, tearOut, nameOf, openHere, openInNewWindow, ownerWindow, paletteOf, renameWorkspace, setWorkspacePalette, tabsIn, ws,
+    activate, closeWorkspace, deleteWorkspace, folderOf, openFolder, pickFolder, moveWorkspace, tearOut, nameOf, openHere, openInNewWindow, ownerWindow, paletteOf, renameWorkspace, setWorkspacePalette, tabsIn, ws,
   } from "./workspaces.svelte";
 
   let editing = $state(""); // workspace id being renamed
@@ -68,8 +68,9 @@
 
   // Closed workspaces can be deleted from here (open ones from their tab's menu).
   async function add() {
-    const v = await pick("New workspace, or open one", [
-      { label: "+ New workspace", value: "\0new" },
+    const v = await pick("Open a folder as a workspace, or reopen one", [
+      { label: "+ Open folder…", hint: "⌘O", value: "\0new" },
+      ...app.recent.filter((r) => !ws.all.some((m) => folderOf(m.id) === r)).map((r) => ({ label: r.slice(r.lastIndexOf("/") + 1), detail: r, value: "\0dir" + r })),
       ...ws.all
         .filter((m) => !ws.open.includes(m.id))
         .map((m) => {
@@ -77,7 +78,8 @@
           return { label: m.name, detail: elsewhere ? "Open in another window" : undefined, value: m.id, removable: !elsewhere && "Delete workspace" };
         }),
     ], deleteWorkspace);
-    if (v === "\0new") createWorkspace();
+    if (v === "\0new") pickFolder();
+    else if (v?.startsWith("\0dir")) openFolder(v.slice(4));
     else if (v) openHere(v);
   }
 

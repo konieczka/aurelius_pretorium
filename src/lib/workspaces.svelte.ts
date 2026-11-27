@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { cursorPosition, getCurrentWindow, LogicalPosition, Window } from "@tauri-apps/api/window";
 import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import { getAllWebviewWindows, getCurrentWebviewWindow, WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { ask, message } from "@tauri-apps/plugin-dialog";
+import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import * as L from "./layout";
 import { activate as activateTab, allTabs, app, dispose, load, openWorkspace, restoreTab, store, tabOwner } from "./state.svelte";
 import { focusTerm } from "./Terminal.svelte";
@@ -18,7 +18,8 @@ import { shells } from "./agents.svelte";
 import { applyWorkspacePalette, cssHex, theme } from "./theme.svelte";
 import { paletteOverride, resolvePalette, type Palette } from "./palette";
 
-// A workspace is a named arrangement of panes and tabs, plus the folder its sidebar shows.
+// A workspace is one folder, for good, and a named arrangement of panes and tabs on it. A workspace without a folder
+// ("" — the first run, or every other one deleted) shows the welcome screen until one is opened in it.
 // Each one is open in at most one window at a time (terminal views live in a window); its shells live in the
 // backend, so a closed or moved workspace's terminals keep running and re-attach when it's shown again.
 // Storage (localStorage, shared by all windows):
@@ -172,14 +173,36 @@ export async function openHere(id: string) {
   activate(id);
 }
 
-export function createWorkspace() {
+const base = (folder: string) => folder.slice(folder.lastIndexOf("/") + 1) || folder;
+const defaultName = (name: string) => /^Workspace \d+$/.test(name);
+
+/** A new workspace on `folder` ("" = none yet: the welcome screen), named after it. */
+export function createWorkspace(folder = "") {
   const id = L.uid();
   let n = 1;
   while (ws.all.some((m) => m.name === `Workspace ${n}`)) n++;
-  ws.all.push({ id, name: `Workspace ${n}` });
+  ws.all.push({ id, name: folder ? base(folder) : `Workspace ${n}` });
   saveMeta();
-  store.set("ws:" + id, JSON.stringify({ folder: app.workspace || app.recent[0] || "", root: L.rootWith(L.pane()), focused: "" }));
+  store.set("ws:" + id, JSON.stringify({ folder, root: L.rootWith(L.pane()), focused: "" }));
   activate(id);
+}
+
+/** Open `folder`: the workspace already on it if there is one, else this one if it has no folder yet, else a new one. */
+export function openFolder(folder: string) {
+  const have = ws.all.find((m) => folderOf(m.id) === folder);
+  if (have) return openHere(have.id);
+  if (ws.active && !app.workspace) {
+    openWorkspace(folder);
+    if (defaultName(nameOf(ws.active))) renameWorkspace(ws.active, base(folder));
+    return;
+  }
+  createWorkspace(folder);
+}
+
+/** The folder dialog, then openFolder. */
+export async function pickFolder() {
+  const dir = await open({ directory: true });
+  if (typeof dir === "string") openFolder(dir);
 }
 
 export function renameWorkspace(id: string, name: string) {

@@ -5,7 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { askAgent, branchName, Cancelled, fail, fetch, git, op, publish, push, pushed, pushForce, run } from "./GitPanel.svelte";
 import { pick, prompt, type Item } from "./QuickPick.svelte";
-import { app, copyText, forgetFolder, openDiff, openWorkspace, scopeDir, setScope, setScopeFollow } from "./state.svelte";
+import { openFolder } from "./workspaces.svelte";
+import { app, copyText, forgetFolder, openDiff, scopeDir, setScope, setScopeFollow } from "./state.svelte";
 import { shells, type Shell } from "./agents.svelte";
 import { popupMenu, sep, type MenuEntry } from "./contextMenu";
 import { blockedByChanges, branchTasks, commitTasks, conflictPrompt, defaultBranch, finishStrategies, historyPrompt, mergeArgs, parseNameStatus, parseWorktrees, strategies, type MergeStrategy } from "./gitOps";
@@ -172,7 +173,7 @@ export async function pickScope() {
   if (!v) return;
   if (v === "\0new") return addWorktree((await prompt("Branch for the new worktree (existing or new)")) ?? "", wts);
   if (v === "\0follow") return setScopeFollow(!app.scopeFollow);
-  if (v === "\0ws") return openWorkspace(scopeDir());
+  if (v === "\0ws") return openFolder(scopeDir());
   if (v === "\0home") return setScope("");
   if (v.startsWith("ref:")) return setScopeFollow(false), setScope(git.root, v.slice(4));
   setScopeFollow(false); // picking one by hand

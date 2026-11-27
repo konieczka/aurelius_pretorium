@@ -1,6 +1,5 @@
 <script lang="ts">
   import "../app.css";
-  import { open } from "@tauri-apps/plugin-dialog";
   import { ArrowDown, ArrowUp, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, FilePlus, Files, FolderGit2, GitBranch, FolderOpen, FolderPlus, FolderRoot, RefreshCw, Rows2, Server, Columns2, UnfoldHorizontal } from "@lucide/svelte";
   import { zoom } from "$lib/zoom";
   import Node from "$lib/Node.svelte";
@@ -11,7 +10,7 @@
   import FileTree, { treeDragOver, treeDrop, treeMenu } from "$lib/FileTree.svelte";
   import { hasPreview } from "$lib/media";
   import WorkspaceBar from "$lib/WorkspaceBar.svelte";
-  import { initWorkspaces, save } from "$lib/workspaces.svelte";
+  import { initWorkspaces, openFolder, pickFolder, save } from "$lib/workspaces.svelte";
   import { initUpdates } from "$lib/updates";
   import { shells, watchAgents } from "$lib/agents.svelte";
   import GitPanel, { branchName, changeCount, git, pull, push, refreshGit, watchGit } from "$lib/GitPanel.svelte";
@@ -39,7 +38,7 @@
   import Forum from "$lib/Forum.svelte";
   import { closeSettings, settings, toggleSettings } from "$lib/settingsView.svelte";
   import {
-    app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, openWorkspace, refreshRepo, repoKey, scopeDir, setScope, splitFocused, startCreate, toggleFleet, toggleSidebar,
+    app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, refreshRepo, repoKey, scopeDir, setScope, splitFocused, startCreate, toggleFleet, toggleSidebar,
     isShown, showMode, sidebarModes, toggleSidebarRows, toggleUnfold, type SidebarMode,
   } from "$lib/state.svelte";
 
@@ -80,19 +79,14 @@
 
   const waiting = $derived(Object.values(shells.all).filter((s) => s.agent && (s.asking || s.attention)).length);
 
-  async function pickFolder() {
-    const dir = await open({ directory: true });
-    if (typeof dir === "string") openWorkspace(dir);
-  }
-
-  /** Switch the sidebar to another folder/project; open tabs stay. Folders can be removed from the list here. */
-  async function switchFolder() {
-    const v = await pick("Open a folder or project", [
+  /** Open a recent folder as a workspace (or go to the one already on it). Folders can be removed from the list here. */
+  async function openRecent() {
+    const v = await pick("Open a folder as a workspace", [
       { label: "Open folder…", hint: "⌘O", value: "\0open" },
       ...app.recent.map((r) => ({ label: r.slice(r.lastIndexOf("/") + 1), detail: r, value: r, removable: true })),
     ], forgetFolder);
     if (v === "\0open") pickFolder();
-    else if (v) openWorkspace(v);
+    else if (v) openFolder(v);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -120,7 +114,7 @@
       k === "," ? toggleSettings :
       k === "w" && settings.open ? closeSettings :
       k === "o" ? pickFolder :
-      k === "p" ? switchFolder :
+      k === "p" ? openRecent :
       !app.workspace ? null :
       k === "e" && e.shiftKey ? () => showMode("files", false, true) :
       k === "g" && e.shiftKey ? () => showMode("git", false, true) :
@@ -214,9 +208,11 @@
     <WorkspaceBar />
     <aside class="glass" inert={!app.sidebarOpen} onpointerdown={() => (app.treeFocused = true)}>
       <header>
-        <button class="ws" onclick={switchFolder} title="{app.workspace} (⌘P to switch)">
-          <FolderRoot size={14} strokeWidth={1.5} /><span class="name">{app.workspace.split("/").pop()}</span><ChevronsUpDown size={13} strokeWidth={1.5} />
-        </button>
+        <!-- The workspace's folder: fixed for the workspace's life, so a label, not a control -->
+        <div class="ws" title={app.workspace}>
+          <FolderRoot size={14} strokeWidth={1.5} />
+          <span class="names"><span class="name">{app.workspace.split("/").pop()}</span><span class="path">{app.workspace.replace(/^\/Users\/[^/]+/, "~")}</span></span>
+        </div>
         {#if app.unfolded && sidebarModes().length > 1}
           <button class="icon-btn" onclick={toggleSidebarRows} title={app.sidebarRows ? "Lay the views side by side" : "Stack the views"}>
             {#if app.sidebarRows}<Columns2 size={14} strokeWidth={1.5} />{:else}<Rows2 size={14} strokeWidth={1.5} />{/if}
@@ -402,29 +398,27 @@
     height: 34px;
     padding: 0 10px;
     border: 0;
-    border-radius: 12px;
-    background: var(--hover);
-    box-shadow: inset 0 1px 0 var(--hl);
-    color: inherit;
-    cursor: pointer;
     font-size: 13px;
     font-weight: 500;
-    transition: background-color var(--dur-quick) var(--ease-standard);
-  }
-  .ws:hover {
-    background: var(--accent);
-  }
-  .ws > :global(svg:last-child) {
-    margin-left: auto;
   }
   .ws > :global(svg) {
     flex: none;
     color: var(--muted-foreground);
   }
-  .ws .name {
+  .ws .names {
+    display: grid;
+    min-width: 0;
+    line-height: 1.25;
+  }
+  .ws .name,
+  .ws .path {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .ws .path {
+    font: 10.5px var(--font-mono);
+    color: var(--faint);
   }
   /* Which worktree or branch Files and Source Control show; gold once it isn't the workspace's own folder */
   .scope {
