@@ -5,6 +5,7 @@
   import { app } from "$lib/state.svelte";
   import Infra, { watchInfra } from "$lib/Infra.svelte";
   import Board from "$lib/Board.svelte";
+  import CreateButton from "$lib/CreateButton.svelte";
   import QuickPick from "$lib/QuickPick.svelte";
 
   app.workspace = import.meta.env.VITE_E2E_WORKSPACE ?? "";
@@ -16,7 +17,7 @@
 
 <div class="e2e">
   <aside class="glass" aria-label="Servers"><Infra /></aside>
-  <main><Board /></main>
+  <main><Board /><CreateButton /></main>
 </div>
 <QuickPick />
 

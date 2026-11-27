@@ -3,10 +3,11 @@
   import { listen } from "@tauri-apps/api/event";
   import { message } from "@tauri-apps/plugin-dialog";
   import { popupMenu, sep } from "./contextMenu";
-  import { repoFor } from "./repos.svelte";
+  import { repoFor, repos } from "./repos.svelte";
+  import { made, startAgent } from "./CreateButton.svelte";
   import {
     addFiles, app, clipboardFiles, clipFile, copyText, deleteSelected, droppedPaths, finishCreate, finishRename, markDragTarget, moveInto, openDiff, openFile,
-    paste, scopeDir, startCreate, takeDragTarget,
+    newTerminal, paste, scopeDir, startCreate, takeDragTarget,
   } from "./state.svelte";
 
   // Drag and drop onto folder `dir` (a row, or the sidebar's empty space for the root): a tree entry moves there,
@@ -53,9 +54,13 @@
     app.selectedPath = root ? "" : path;
     const canPaste = (await clipboardFiles()).length > 0;
     const create = (kind: "file" | "dir") => () => ((app.selectedDir = dir), startCreate(kind));
+    const inRepo = repos.list.some((r) => r.root === dir);
     await popupMenu([
       { text: "New File…", action: create("file") },
       { text: "New Folder…", action: create("dir") },
+      sep,
+      { text: "New Agent Here", action: () => startAgent(dir, undefined, made.ownWorktree && inRepo) },
+      { text: "New Terminal Here", action: () => newTerminal(dir) },
       sep,
       { text: "Reveal in Finder", action: () => invoke("reveal_path", { path }).catch(() => {}) },
       sep,
@@ -80,7 +85,7 @@
   import { ChevronRight, FilePlus, FolderGit2, FolderPlus, GitBranch } from "@lucide/svelte";
   import FileTree from "./FileTree.svelte";
   import { decoFor } from "./gitStatus";
-  import { decoOf, repos, summary } from "./repos.svelte";
+  import { decoOf, summary } from "./repos.svelte";
   import { fileIcon, folderIcon } from "./fileIcons";
 
   type Entry = { name: string; is_dir: boolean };

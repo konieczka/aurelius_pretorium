@@ -3,6 +3,7 @@
   import { ArrowDown, ArrowUp, ChevronsDownUp, Eye, EyeOff, FilePlus, Files, GitBranch, FolderOpen, FolderPlus, FolderRoot, RefreshCw, Rows2, Server, Columns2, UnfoldHorizontal } from "@lucide/svelte";
   import { zoom } from "$lib/zoom";
   import Board from "$lib/Board.svelte";
+  import CreateButton from "$lib/CreateButton.svelte";
   import StatusBar from "$lib/StatusBar.svelte";
   import QuickPick, { pick } from "$lib/QuickPick.svelte";
   import Toast from "$lib/Toast.svelte";
@@ -173,7 +174,6 @@
     <button class="icon-btn" onclick={() => (app.expanded = {})} title="Collapse all folders"><ChevronsDownUp size={14} strokeWidth={1.5} /></button>
   {:else if m === "fleet"}
     <NewAgent review />
-    <NewAgent />
   {:else if m === "git" && git.root}
     <button class="icon-btn" onclick={refreshGit} title="Refresh"><RefreshCw size={14} strokeWidth={1.5} /></button>
     <button class="icon-btn" onclick={pull} disabled={!!git.busy} title="Pull"><ArrowDown size={14} strokeWidth={1.5} /></button>
@@ -260,7 +260,7 @@
       </div>
     </aside>
     <!-- The Usage, Skills, MCP, Agents, Settings and War Table views stand in for the panes; they stay mounted (terminals keep running) -->
-    <main class:away={usage.open || skills.open || mcp.open || agents.open || settings.open || war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /></main>
+    <main class:away={usage.open || skills.open || mcp.open || agents.open || settings.open || war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /><CreateButton /></main>
     {#if usage.open}<Usage />{:else if skills.open}<Skills />{:else if mcp.open}<Mcp />{:else if agents.open}<AgentSettings />{:else if settings.open}<Settings />{:else if war.open}<WarTable />{:else if forum.open}<Forum />{/if}
     <StatusBar />
   </div>

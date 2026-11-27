@@ -17,7 +17,7 @@
 
 <script lang="ts">
   import { popupMenu, sep } from "./contextMenu";
-  import { Database, Eye, Folder, GitBranch, GitCompare, GitFork, GripVertical, Minus, NotebookPen, Pencil, SquareTerminal, TextWrap, X } from "@lucide/svelte";
+  import { Database, Eye, Folder, GitBranch, GitCompare, GitFork, GripVertical, Minus, NotebookPen, Pencil, Square, SquareTerminal, TextWrap, X } from "@lucide/svelte";
   import * as L from "./layout";
   import { activate, closeTab, foreignOwner, minimizeTab, refreshRepo, repoKey, tabOwner } from "./state.svelte";
   import { moveTabTo, ws } from "./workspaces.svelte";
@@ -30,7 +30,9 @@
   import { describe } from "./db/db";
   import { hasPreview, mediaKind } from "./media";
   import ProviderIcon from "./ProviderIcon.svelte";
-  import { activity, shells } from "./agents.svelte";
+  import { activity, diffs, shells } from "./agents.svelte";
+  import { infra } from "./Infra.svelte";
+  import { invoke } from "@tauri-apps/api/core";
   import { cleanTitle, fmtSpan, statusOf } from "./fleet";
   import { colorOf } from "./repos.svelte";
 
@@ -93,11 +95,19 @@
   const shell = $derived(tab.kind === "term" ? shells.all[tab.id] : undefined);
   const agent = $derived(tab.kind === "term" ? (shell ? shell.agent : tab.agent) : undefined);
   const status = $derived(shell?.agent ? statusOf(shell) : null);
+  // What it's at: its task (the title Claude Code keeps), then its latest step on screen.
   const summary = $derived.by(() => {
-    if (!agent || !shell) return "";
-    if (shell.asking) return shell.asking === "approval" ? "Waiting for your approval" : "Asking you a question";
-    return cleanTitle(shell.title, shell.cwd, agent) || (shell.busy ? "Working…" : "Waiting for your next message");
+    if (!agent || !shell) return { task: "", step: "" };
+    if (shell.asking) return { task: shell.asking === "approval" ? "Waiting for your approval" : "Asking you a question", step: "" };
+    const task = cleanTitle(shell.title, shell.cwd, agent);
+    const step = shell.doing ?? "";
+    return task || step ? { task, step } : { task: shell.busy ? "Working…" : "Waiting for your next message", step: "" };
   });
+  const diff = $derived(agent ? diffs[shell?.cwd || (tab.kind === "term" ? tab.cwd : "")] : undefined);
+  // A terminal running something (a dev server, a build): its command, and the ports it listens on.
+  const job = $derived(!agent ? (shell?.job ?? null) : null);
+  const ports = $derived(job ? [...new Set((infra.scan?.listeners ?? []).filter((l) => l.tab === tab.id).flatMap((l) => l.ports))] : []);
+  const stop = () => invoke("pty_write", { id: tab.id, data: "\x03" }).catch(() => {});
 
   // Move a pane by dragging its grip onto another: the two trade places.
   function lift(e: DragEvent) {
@@ -154,7 +164,7 @@
               onblur={(ev) => finishRename(ev.currentTarget.value)}
             />
           {:else}
-            <span class="name">{tabLabel(tab)}</span>
+            <span class="name">{job && tab.kind === "term" && !tab.name ? job : tabLabel(tab)}</span>
           {/if}
           {#if app.dirty[tab.id]}<span class="dot" title="Unsaved"></span>{/if}
         </span>
@@ -168,6 +178,9 @@
         {#if status === "busy"}<span class="pill working"><i></i>Working · {fmtSpan(shell?.since ?? 0)}</span>
         {:else if status === "attention"}<span class="pill needs"><i></i>Needs you</span>
         {:else if status === "idle"}<span class="pill"><i></i>Ready</span>
+        {:else if job}<span class="pill run" title={ports.length ? `Listening on ${ports.map((p) => `:${p}`).join(", ")}` : job}><i></i>running{#if ports.length} · :{ports.join(", :")}{/if}</span>
+          <button class="icon-btn" onclick={stop} title="Stop it (⌃C)" aria-label="Stop"><Square size={11} strokeWidth={2} /></button>
+        {:else if tab.kind === "term"}<span class="pill">idle</span>
         {:else if activity[tab.id] === "attention"}<span class="attention" title="Needs your attention"></span>{/if}
         {#if tab.kind === "file" && tab.path && !mediaKind(tab.path)}
           {#if !tab.preview}
@@ -181,8 +194,12 @@
         {/if}
         {@render actions()}
       </div>
-      {#if agent && summary}
-        <div class="sum" class:dim={status === "idle"}><span class="lead">{status === "attention" ? "?" : status === "busy" ? "↳" : "✓"}</span><span class="text">{summary}</span></div>
+      {#if agent && summary.task + summary.step}
+        <div class="sum" class:dim={status === "idle"}>
+          <span class="lead">{status === "attention" ? "?" : status === "busy" ? "↳" : "✓"}</span>
+          <span class="text">{summary.task}{#if summary.task && summary.step}<span class="step"> · {summary.step}</span>{:else if summary.step}{summary.step}{/if}</span>
+          {#if diff?.files}<span class="diffst" title="Changed since it split off the main branch, committed or not">{diff.files} file{diff.files === 1 ? "" : "s"} <span class="a">+{diff.added}</span> <span class="d">−{diff.removed}</span></span>{/if}
+        </div>
       {/if}
     </header>
   {/if}
@@ -351,6 +368,29 @@
   .pill.needs {
     background: oklch(0.7 0.17 50 / 16%);
     color: oklch(0.7 0.17 50);
+  }
+  .pill.run {
+    background: oklch(0.6 0.14 150 / 14%);
+    color: oklch(0.6 0.14 150);
+  }
+  .pill.working i,
+  .pill.run i {
+    animation: pulse 2.4s ease-in-out infinite;
+  }
+  .sum .step {
+    color: var(--muted-foreground);
+  }
+  .diffst {
+    flex: none;
+    margin-left: auto;
+    color: var(--muted-foreground);
+    font: 10.5px var(--font-mono);
+  }
+  .diffst .a {
+    color: var(--diff-add-gutter);
+  }
+  .diffst .d {
+    color: var(--diff-del-gutter);
   }
   .acts {
     display: flex;

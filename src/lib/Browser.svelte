@@ -154,7 +154,7 @@
     /** Show, place or hide the view where the body is now. True if that changed. */
     function place() {
       const r = view.getBoundingClientRect();
-      const shown = !!tab.url && !error && r.width > 0 && r.height > 0 && !app.dragging && !picking();
+      const shown = !!tab.url && !error && r.width > 0 && r.height > 0 && !app.dragging && !app.floating && !picking();
       const z = zoomLevel(); // CSS px × zoom = the window's logical px
       // Until the view exists a new address has to reach it too
       const key = shown ? [r.left, r.top, r.width, r.height, z, created ? "" : tab.url].join() : "";
@@ -188,7 +188,7 @@
   });
   // What else decides whether it's shown, and where
   $effect(() => {
-    void [tab.url, error, app.dragging, picking()];
+    void [tab.url, error, app.dragging, app.floating, picking()];
     kick();
   });
 

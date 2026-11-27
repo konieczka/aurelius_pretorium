@@ -39,6 +39,7 @@ export const app = $state({
   recent: load<string[]>("recent", []), // opened folders, most recent first
   repos: {} as Record<string, Repo>, // folder -> its git checkout, for the header above each tab
   focused: "", // id of the focused pane's tab
+  floating: false, // a menu of ours (the + button's) is over the panes: pages (native views, drawn above) step aside
   dirty: {} as Record<string, boolean>, // tab id -> unsaved
   titles: {} as Record<string, string>, // tab id -> terminal title
   treeVersion: 0,
@@ -232,7 +233,8 @@ function add(t: L.Tab, after = app.focused) {
   app.focused = t.id;
 }
 
-export const newTerminal = () => add(term());
+/** A terminal after the focused pane: in `cwd`, else where Source Control is (the focused pane's repo). */
+export const newTerminal = (cwd = scopeDir()) => add({ id: L.uid(), kind: "term", cwd });
 
 /** Untitled editor (path ""); ⌘S asks where to save it. */
 export const newNote = () => add({ id: L.uid(), kind: "file", path: "" });
