@@ -7,6 +7,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
 
+mod activity;
 mod agent_config;
 mod claude_theme;
 mod db;
@@ -284,7 +285,7 @@ fn flush_output(out: &Mutex<Output>, wake: std::sync::mpsc::Receiver<()>) {
 }
 
 #[tauri::command]
-fn pty_write(ptys: State<Ptys>, id: String, data: String) -> Res<()> {
+fn pty_write(ptys: State<Ptys>, activity: State<activity::Activity>, id: String, data: String) -> Res<()> {
     let map = ptys.sessions.lock().unwrap();
     let s = map.get(&id).ok_or("no such pty")?;
     let mut o = s.out.lock().unwrap();
@@ -294,6 +295,7 @@ fn pty_write(ptys: State<Ptys>, id: String, data: String) -> Res<()> {
     let reply = data.starts_with("\x1b]10;") || data.starts_with("\x1b]11;") || data.starts_with("\x1b[?2031;");
     if !reply && !matches!(data.as_str(), "\x1b[I" | "\x1b[O" | "\x1b[?997;1n" | "\x1b[?997;2n") {
         o.asks.typed();
+        activity.typed();
     }
     drop(o);
     s.input.send(data.into_bytes()).map_err(|_| "the shell has exited".into())
@@ -518,6 +520,12 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
             ptys.resumes.set(&tab, r);
         }
     }
+    let seen: Vec<activity::Seen> = shells
+        .iter()
+        .map(|(id, s)| activity::Seen { id, agent: s.agent.as_deref(), busy: s.busy, asking: s.asking.is_some(), cwd: &s.cwd })
+        .collect();
+    activity::on_poll(&app, &seen);
+    drop(seen);
     forum::on_poll(&app, now, |id| match () {
         _ if !shells.contains_key(id) => status::Presence::NoShell,
         _ if agents.contains_key(id) => status::Presence::Agent,
@@ -1420,9 +1428,10 @@ pub fn run() {
         .manage(Ptys::default())
         .manage(web::Views::default())
         .manage(Awake::default())
+        .manage(activity::Activity::default())
         .manage(db::Dbs::default())
         .invoke_handler(tauri::generate_handler![
-            follow_cursor, mouse_down, pty_open, pty_write, pty_resize, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
+            follow_cursor, mouse_down, pty_open, pty_write, pty_resize, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, activity::activity_record, activity::activity_ping, activity::activity_focus, activity::activity_stats, activity::activity_clear, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
             web::web_show, web::web_hide, web::web_close, web::web_hide_all, web::web_navigate, web::web_go, web::web_reload, web::web_stop, web::web_focus, web::web_focused,
             logins::web_login_answer, logins::web_login_fill, logins::web_login_forget,
             forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set

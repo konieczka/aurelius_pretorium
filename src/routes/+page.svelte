@@ -7,6 +7,8 @@
   import QuickPick, { pick } from "$lib/QuickPick.svelte";
   import Toast from "$lib/Toast.svelte";
   import Notices from "$lib/Notices.svelte";
+  import RecordNotice from "$lib/RecordNotice.svelte";
+  import { trackActivity } from "$lib/activityView.svelte";
   import FileTree, { treeDragOver, treeDrop, treeMenu } from "$lib/FileTree.svelte";
   import { hasPreview } from "$lib/media";
   import WorkspaceBar from "$lib/WorkspaceBar.svelte";
@@ -54,6 +56,7 @@
   warmUsage();
   $effect(save);
   $effect(watchAgents);
+  $effect(trackActivity);
   $effect(watchInfra);
   // Source Control is on the scope: a checkout (or a branch) of one of the workspace's repos.
   $effect(() => {
@@ -266,6 +269,7 @@
   <QuickPick />
   <Toast />
   <Notices />
+  <RecordNotice />
 {:else}
   <div class="welcome">
     <span class="mark big"></span>
