@@ -2,7 +2,8 @@
   import { invoke } from "@tauri-apps/api/core";
   import { message } from "@tauri-apps/plugin-dialog";
   import type { Provider } from "./usageStats";
-  import { load, runInTerminal, store } from "./state.svelte";
+  import { activeTab, app, load, repoKey, runInTerminal, store } from "./state.svelte";
+  import { repoFor, repos } from "./repos.svelte";
 
   type Launch = { agent: Provider; command: string | null };
   // The agents installed (looked up again on every opening: agents get installed meanwhile), the one started last
@@ -11,7 +12,23 @@
     launchers: null as Launch[] | null,
     last: load<Provider>("lastAgent", "claude"),
     ownWorktree: load("agentWorktree", false),
+    lastDir: load("lastAgentDir", ""),
+    menu: false, // the menu is open: it takes ⌘A/⌘T/⌘N/⇧⌘T to make panes in the folder it shows
   });
+
+  /** Where a new pane starts by default: the focused pane's repo, else the first repo, else the workspace folder. */
+  export const focusedPlace = () => {
+    const t = activeTab();
+    return (t && repoFor(repoKey(t))?.root) || repos.list[0]?.root || app.workspace;
+  };
+  const isRepo = (dir: string) => repos.list.some((r) => r.root === dir);
+
+  /** ⌘A: an agent with the last used agent, worktree setting and folder (when it's in this workspace), else the defaults. */
+  export function quickAgent() {
+    const d = made.lastDir;
+    const at = d && (isRepo(d) || d === app.workspace) ? d : focusedPlace();
+    startAgent(at, undefined, made.ownWorktree && isRepo(at));
+  }
   export async function lookLaunchers() {
     try {
       made.launchers = await invoke<Launch[]>("agent_launchers");
@@ -28,7 +45,9 @@
     const l = all.find((x) => x.agent === (provider ?? made.last) && x.command) ?? all.find((x) => x.command);
     if (!l?.command) return void message("No coding agent is installed. Install one (Claude Code, Codex…) and try again.", { kind: "warning" });
     made.last = l.agent;
+    made.lastDir = cwd;
     store.set("lastAgent", JSON.stringify(l.agent));
+    store.set("lastAgentDir", JSON.stringify(cwd));
     let at = cwd;
     if (worktree)
       try {
@@ -46,8 +65,7 @@
   import { Bot, Folder, Globe, NotebookPen, Plus, SquareTerminal } from "@lucide/svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import { providerName } from "./usageStats";
-  import { activeTab, app, newNote, newTerminal, openBrowser, repoKey } from "./state.svelte";
-  import { repoFor, repos } from "./repos.svelte";
+  import { newNote, newTerminal, openBrowser } from "./state.svelte";
 
   type Edge = "top" | "right" | "bottom" | "left";
   const SIZE = 40, INSET = 14;
@@ -94,17 +112,15 @@
 
   // The menu
   let open = $state(false);
-  $effect(() => void (app.floating = open));
+  $effect(() => void (app.floating = made.menu = open));
   let startIn = $state("");
   const rootIsRepo = $derived(repos.list.some((r) => r.root === app.workspace));
   const places = $derived([...repos.list.map((r) => ({ root: r.root, name: r.name, color: r.color })), ...(rootIsRepo || !app.workspace ? [] : [{ root: app.workspace, name: "root", color: 0 }])]);
-  const isRepo = (dir: string) => repos.list.some((r) => r.root === dir);
   function toggle() {
     if (dragging) return;
     open = !open;
     if (!open) return;
-    const t = activeTab();
-    startIn = (t && repoFor(repoKey(t))?.root) || repos.list[0]?.root || app.workspace; // the focused pane's repo
+    startIn = focusedPlace();
     lookLaunchers();
   }
   const usable = $derived((made.launchers ?? []).filter((l) => l.command));
@@ -120,9 +136,11 @@
     made.ownWorktree = on;
     store.set("agentWorktree", String(on));
   }
+  // While open, the shortcuts shown (⌘A, ⌘T, ⌘N, ⇧⌘T) make their pane in the folder picked below.
   function key(e: KeyboardEvent) {
-    if (!open || (e.target as Element).closest?.("input, textarea") || e.metaKey || e.ctrlKey) return;
-    const k = { a: "agent", t: "term", n: "note", b: "web" }[e.key.toLowerCase()] as "agent" | "term" | "note" | "web" | undefined;
+    if (!open || (e.target as Element).closest?.("input, textarea") || e.ctrlKey || e.altKey) return;
+    const l = e.key.toLowerCase();
+    const k = !e.metaKey ? undefined : l === "t" ? (e.shiftKey ? "web" : "term") : e.shiftKey ? undefined : l === "a" ? "agent" : l === "n" ? "note" : undefined;
     if (e.key === "Escape") open = false;
     else if (k) make(k);
     else return;
@@ -173,11 +191,11 @@
             <button class:on={l.agent === lead?.agent} onclick={() => make("agent", l.agent)} title="New {providerName[l.agent]}" aria-label="New {providerName[l.agent]}"><ProviderIcon provider={l.agent} size={13} /></button>
           {/each}
         </span>
-        <kbd>A</kbd>
+        <kbd>⌘A</kbd>
       </div>
-      <button class="item main" role="menuitem" onclick={() => make("term")}><span class="ico"><SquareTerminal size={16} strokeWidth={1.5} /></span><span class="two"><span>New terminal</span><small>{places.length > 1 ? "In the folder below" : "In the focused pane's repo"}</small></span><kbd>T</kbd></button>
-      <button class="item main" role="menuitem" onclick={() => make("note")}><span class="ico"><NotebookPen size={16} strokeWidth={1.5} /></span><span class="two"><span>New note</span><small>Markdown; ⌘S saves it</small></span><kbd>N</kbd></button>
-      <button class="item main" role="menuitem" onclick={() => make("web")}><span class="ico"><Globe size={16} strokeWidth={1.5} /></span><span class="two"><span>New browser</span><small>With this workspace's logins</small></span><kbd>B</kbd></button>
+      <button class="item main" role="menuitem" onclick={() => make("term")}><span class="ico"><SquareTerminal size={16} strokeWidth={1.5} /></span><span class="two"><span>New terminal</span><small>{places.length > 1 ? "In the folder below" : "In the focused pane's repo"}</small></span><kbd>⌘T</kbd></button>
+      <button class="item main" role="menuitem" onclick={() => make("note")}><span class="ico"><NotebookPen size={16} strokeWidth={1.5} /></span><span class="two"><span>New note</span><small>Markdown; ⌘S saves it</small></span><kbd>⌘N</kbd></button>
+      <button class="item main" role="menuitem" onclick={() => make("web")}><span class="ico"><Globe size={16} strokeWidth={1.5} /></span><span class="two"><span>New browser</span><small>With this workspace's logins</small></span><kbd>⇧⌘T</kbd></button>
       {#if places.length > 1}
         <div class="sep"></div>
         <div class="opt">
@@ -356,12 +374,19 @@
   }
   kbd {
     flex: none;
-    margin-right: 6px;
-    padding: 0 5px;
-    border: 1px solid var(--border);
-    border-radius: 5px;
+    min-width: 30px;
+    margin-right: 4px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--chip-on);
+    box-shadow: var(--sh-chip);
     color: var(--muted-foreground);
-    font: 10.5px var(--font-sans);
+    font: 500 11px/1.2 var(--font-sans);
+    letter-spacing: 0.06em;
+    text-align: center;
+  }
+  .item:hover kbd {
+    color: var(--foreground);
   }
   .sep {
     height: 1px;

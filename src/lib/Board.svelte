@@ -65,7 +65,7 @@
   {#if !tabs.length}
     <div class="empty">
       <b>Nothing open here</b>
-      <span>Start an agent, a terminal, a note or a browser from the <kbd>+</kbd> on the edge, or <kbd>⌘T</kbd> for a terminal.</span>
+      <span>Start an agent, a terminal, a note or a browser from the <kbd>+</kbd> on the edge, <kbd>⌘A</kbd> for an agent or <kbd>⌘T</kbd> for a terminal.</span>
     </div>
   {/if}
 </div>

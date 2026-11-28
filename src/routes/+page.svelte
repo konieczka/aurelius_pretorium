@@ -3,7 +3,7 @@
   import { ArrowDown, ArrowUp, ChevronsDownUp, Crosshair, Eye, EyeOff, FilePlus, Files, GitBranch, FolderOpen, FolderPlus, FolderRoot, RefreshCw, Rows2, Server, Columns2, UnfoldHorizontal } from "@lucide/svelte";
   import { zoom } from "$lib/zoom";
   import Board from "$lib/Board.svelte";
-  import CreateButton from "$lib/CreateButton.svelte";
+  import CreateButton, { made, quickAgent } from "$lib/CreateButton.svelte";
   import QuickPick, { pick } from "$lib/QuickPick.svelte";
   import Toast from "$lib/Toast.svelte";
   import Notices from "$lib/Notices.svelte";
@@ -112,7 +112,7 @@
       e.stopPropagation();
       return act();
     }
-    if (!e.metaKey) return;
+    if (!e.metaKey || (made.menu && ["a", "t", "n"].includes(k))) return;
     const t = activeTab();
     const act =
       // ⌘= / ⌘- / ⌘0 are View menu shortcuts; ⌘+ (⇧=) doesn't match the menu's key equivalent.
@@ -150,6 +150,8 @@
       k === "[" && t?.kind === "web" ? () => browserGo(t.id, -1) :
       k === "]" && t?.kind === "web" ? () => browserGo(t.id, 1) :
       k === "n" ? newNote :
+      // ⌘A stays select-all in fields and editors; elsewhere (terminals ignore ⌘ keys) it starts an agent.
+      k === "a" && !e.shiftKey && !(e.target as Element).closest?.("input, textarea:not(.xterm-helper-textarea), [contenteditable]") ? quickAgent :
       k === "w" ? () => t && closeTab(t.id) :
       k === "s" ? () => t?.kind === "file" && saveEditor(t.id) :
       k === "e" ? () => t?.kind === "file" && hasPreview(t.path) && (t.preview = !t.preview) :
