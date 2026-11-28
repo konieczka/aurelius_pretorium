@@ -113,11 +113,11 @@
 {/if}
 
 <style>
-  /* Above the status bar, in the corner. (A browser tab there is a native view drawn over the page: it covers these.) */
+  /* In the bottom corner. (A browser tab there is a native view drawn over the page: it covers these.) */
   .notices {
     position: fixed;
     right: 12px;
-    bottom: 40px;
+    bottom: 16px;
     z-index: 105;
     display: flex;
     flex-direction: column;

@@ -33,9 +33,9 @@ const sidebarOrder: SidebarMode[] = ["fleet", "files", "git", "infra"];
 
 export const app = $state({
   workspace: "", // the workspace's folder, for good: the file tree's root
-  scope: "", // the checkout Source Control and the status bar are on: the focused pane's repo; "" = the workspace folder
+  scope: "", // the checkout Source Control is on (the focused pane's, with Follow focus); "" = the workspace folder
   scopeRef: "", // a branch with no worktree, shown read-only from its commits; scope is then any checkout of the repo
-  board: L.board(), // the workspace's panes, one tab each; minimized ones wait in the status bar
+  board: L.board(), // the workspace's panes, one tab each; minimized ones wait in the workspace bar
   recent: load<string[]>("recent", []), // opened folders, most recent first
   repos: {} as Record<string, Repo>, // folder -> its git checkout, for the header above each tab
   focused: "", // id of the focused pane's tab
@@ -55,6 +55,7 @@ export const app = $state({
   unfolded: load<boolean>("sidebarUnfolded", false), // several views at once, side by side (or stacked)
   shown: load<SidebarMode[]>("sidebarShown", ["files"]), // the views an unfolded sidebar shows
   sidebarRows: load<boolean>("sidebarRows", false), // unfolded views stacked in rows instead of columns
+  followFocus: load<boolean>("followFocus", true), // Source Control moves to the focused pane's checkout
   sidebarOpen: load<boolean>("sidebarOpen", true), // ⌘B / the header button hide the whole sidebar
   conflicts: {} as Record<string, number>, // tab id -> conflict blocks in the editor
   gitVersion: 0, // bumped on save / git ops: diff views refetch
@@ -151,6 +152,12 @@ export function toggleSidebar() {
 }
 
 /** The sidebar's views, in layout order. */
+/** Turn Source Control's following of the focused pane on or off (picking a checkout in its list turns it off). */
+export function setFollow(on: boolean) {
+  app.followFocus = on;
+  store.set("followFocus", String(on));
+}
+
 export const sidebarModes = (): SidebarMode[] => (app.unfolded ? sidebarOrder.filter((m) => app.shown.includes(m)) : [app.sidebar]);
 export const isShown = (m: SidebarMode) => sidebarModes().includes(m);
 
@@ -317,7 +324,7 @@ export function openDiff(path: string, staged: boolean, orig?: string, ref?: str
   view({ id: L.uid(), kind: "diff", path, staged, orig, ref, base, root });
 }
 
-/** Bring up a tab: back from the status bar if minimized, and focused. */
+/** Bring up a tab: back from the workspace bar if minimized, and focused. */
 export function activate(tabId: string) {
   if (!L.findTab(app.board, tabId)) return;
   L.restore(app.board, tabId);
@@ -346,7 +353,7 @@ export async function closeTab(tabId: string) {
 
 const fixFocus = () => L.findTab(app.board, app.focused) || (app.focused = onScreen()[0]?.id ?? "");
 
-/** Park a pane in the status bar; its shell keeps running. */
+/** Park a pane in the workspace bar; its shell keeps running. */
 export function minimizeTab(tabId: string) {
   const next = L.minimize(app.board, tabId);
   if (app.focused === tabId) app.focused = next;

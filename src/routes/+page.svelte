@@ -1,10 +1,9 @@
 <script lang="ts">
   import "../app.css";
-  import { ArrowDown, ArrowUp, ChevronsDownUp, Eye, EyeOff, FilePlus, Files, GitBranch, FolderOpen, FolderPlus, FolderRoot, RefreshCw, Rows2, Server, Columns2, UnfoldHorizontal } from "@lucide/svelte";
+  import { ArrowDown, ArrowUp, ChevronsDownUp, Crosshair, Eye, EyeOff, FilePlus, Files, GitBranch, FolderOpen, FolderPlus, FolderRoot, RefreshCw, Rows2, Server, Columns2, UnfoldHorizontal } from "@lucide/svelte";
   import { zoom } from "$lib/zoom";
   import Board from "$lib/Board.svelte";
   import CreateButton from "$lib/CreateButton.svelte";
-  import StatusBar from "$lib/StatusBar.svelte";
   import QuickPick, { pick } from "$lib/QuickPick.svelte";
   import Toast from "$lib/Toast.svelte";
   import Notices from "$lib/Notices.svelte";
@@ -12,7 +11,7 @@
   import { hasPreview } from "$lib/media";
   import WorkspaceBar from "$lib/WorkspaceBar.svelte";
   import RepoList from "$lib/RepoList.svelte";
-  import { repos, summary, watchRepos } from "$lib/repos.svelte";
+  import { refreshRepos, repos, summary, watchRepos } from "$lib/repos.svelte";
   import { initWorkspaces, openFolder, pickFolder, save } from "$lib/workspaces.svelte";
   import { initUpdates } from "$lib/updates";
   import { shells, watchAgents } from "$lib/agents.svelte";
@@ -40,7 +39,7 @@
   import Forum from "$lib/Forum.svelte";
   import { closeSettings, settings, toggleSettings } from "$lib/settingsView.svelte";
   import {
-    app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, refreshRepo, repoKey, scopeDir, setPreset, setScope, startCreate, toggleFleet, toggleSidebar,
+    app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, refreshRepo, repoKey, scopeDir, setFollow, setPreset, setScope, startCreate, toggleFleet, toggleSidebar,
     isShown, showMode, sidebarModes, toggleSidebarRows, toggleUnfold, type SidebarMode,
   } from "$lib/state.svelte";
 
@@ -56,15 +55,15 @@
   $effect(save);
   $effect(watchAgents);
   $effect(watchInfra);
-  // Source Control and the status bar are on the scope: a checkout (or a branch) of one of the workspace's repos.
+  // Source Control is on the scope: a checkout (or a branch) of one of the workspace's repos.
   $effect(() => {
     void app.scopeRef;
     if (scopeDir()) return watchGit();
   });
   $effect(watchRepos);
-  // The scope follows the focused pane: the repo the terminal or file in front is in (an agent's worktree, say).
+  // With Follow focus on, the scope follows the focused pane: the checkout the terminal or file in front is in.
   $effect(() => {
-    if (app.scopeRef) return; // looking at a branch, read-only: stay on it
+    if (!app.followFocus) return;
     const t = activeTab();
     const key = t && repoKey(t);
     if (!key) return;
@@ -174,10 +173,11 @@
     <button class="icon-btn" onclick={() => (app.expanded = {})} title="Collapse all folders"><ChevronsDownUp size={14} strokeWidth={1.5} /></button>
   {:else if m === "fleet"}
     <NewAgent review />
-  {:else if m === "git" && git.root}
-    <button class="icon-btn" onclick={refreshGit} title="Refresh"><RefreshCw size={14} strokeWidth={1.5} /></button>
-    <button class="icon-btn" onclick={pull} disabled={!!git.busy} title="Pull"><ArrowDown size={14} strokeWidth={1.5} /></button>
-    <button class="icon-btn" onclick={push} disabled={!!git.busy} title="Push"><ArrowUp size={14} strokeWidth={1.5} /></button>
+  {:else if m === "git"}
+    <button class="icon-btn" class:on={app.followFocus} aria-pressed={app.followFocus} onclick={() => setFollow(!app.followFocus)} title={app.followFocus ? "Following the focused pane's checkout (click to stay where you are)" : "Follow the focused pane's checkout"}><Crosshair size={14} strokeWidth={1.5} /></button>
+    <button class="icon-btn" onclick={() => (refreshGit(), refreshRepos())} title="Refresh"><RefreshCw size={14} strokeWidth={1.5} /></button>
+    <button class="icon-btn" onclick={pull} disabled={!git.root || !!git.busy} title="Pull"><ArrowDown size={14} strokeWidth={1.5} /></button>
+    <button class="icon-btn" onclick={push} disabled={!git.root || !!git.busy} title="Push"><ArrowUp size={14} strokeWidth={1.5} /></button>
   {:else if m === "infra"}
     <button class="icon-btn" class:on={infra.all} aria-pressed={infra.all} onclick={() => (infra.all = !infra.all)} title={infra.all ? "Hide the system's and apps' ports" : "Show the system's and apps' ports too"}>
       {#if infra.all}<EyeOff size={14} strokeWidth={1.5} />{:else}<Eye size={14} strokeWidth={1.5} />{/if}
@@ -262,8 +262,7 @@
     <!-- The Usage, Skills, MCP, Agents, Settings and War Table views stand in for the panes; they stay mounted (terminals keep running) -->
     <main class:away={usage.open || skills.open || mcp.open || agents.open || settings.open || war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /><CreateButton /></main>
     {#if usage.open}<Usage />{:else if skills.open}<Skills />{:else if mcp.open}<Mcp />{:else if agents.open}<AgentSettings />{:else if settings.open}<Settings />{:else if war.open}<WarTable />{:else if forum.open}<Forum />{/if}
-    <StatusBar />
-  </div>
+    </div>
   <QuickPick />
   <Toast />
   <Notices />
@@ -277,16 +276,16 @@
 {/if}
 
 <style>
-  /* Planes: the bar and status line sit on the field; the sidebar island and the work slabs float on it, a gutter apart */
+  /* Planes: the bar sits on the field; the sidebar island and the work slabs float on it, a gutter apart */
   .app {
     --sidebar-width: 264px;
     display: grid;
     grid-template-columns: var(--sidebar-width) 1fr;
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
     column-gap: var(--gap);
     box-sizing: border-box;
     height: 100vh;
-    padding: 0 var(--gap);
+    padding: 0 var(--gap) var(--gap);
     transition: grid-template-columns var(--dur-base) var(--ease-standard), column-gap var(--dur-base) var(--ease-standard);
   }
   /* The column animates to 0; the sidebar keeps its width inside so its contents don't reflow while sliding */

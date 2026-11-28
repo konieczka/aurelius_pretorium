@@ -292,12 +292,16 @@
 </script>
 
 <script lang="ts">
-  import { Bot, ChevronRight, Ellipsis, FileText, GitMerge, Minus, Pencil, Plus, Undo2, X } from "@lucide/svelte";
+  import { ArrowDown, ArrowUp, Bot, ChevronRight, CloudUpload, Ellipsis, FileText, GitBranch, GitMerge, LoaderCircle, Minus, Pencil, Plus, RefreshCw, SquareTerminal, Undo2, X } from "@lucide/svelte";
   import { letter } from "./gitStatus";
   import GitGraph from "./GitGraph.svelte";
   import GitStashes from "./GitStashes.svelte";
   import GitRefView from "./GitRefView.svelte";
-  import { currentMenu } from "./gitActions";
+  import { currentMenu, switchBranch } from "./gitActions";
+  import { startAgent } from "./CreateButton.svelte";
+  import { newTerminal } from "./state.svelte";
+
+  let tab = $state<"changes" | "vs" | "log">("changes");
 
   let closed = $state<Record<string, boolean>>({});
   const s = $derived(git.status);
@@ -338,6 +342,31 @@
   </div>
 {:else}
   <div class="panel">
+    <div class="dhead">
+      <button class="bname" onclick={switchBranch} oncontextmenu={(e) => (e.preventDefault(), currentMenu())} title="Branch{s.upstream ? ` (tracking ${s.upstream})` : ''}: click to switch or create one">
+        <GitBranch size={13} strokeWidth={1.5} /><span>{branchName()}</span>
+      </button>
+      <button class="icon-btn" onclick={currentMenu} title="More actions: merge, rebase, finish branch, stash…" aria-label="More git actions"><Ellipsis size={15} strokeWidth={1.5} /></button>
+    </div>
+    <div class="dpath selectable" title={git.root}>{git.root}</div>
+    <div class="dacts">
+      {#if git.busy}
+        <span class="busy"><LoaderCircle class="spin" size={13} strokeWidth={1.5} />{git.busy}</span>
+      {:else if git.op}
+        <!-- the banner below has the ways on -->
+      {:else if s.upstream}
+        <button class="ghost" onclick={sync} title="Sync with {s.upstream} (pull, then push)"><RefreshCw size={12} strokeWidth={1.5} />Sync{#if s.behind || s.ahead}<span class="ab">{s.behind}<ArrowDown size={10} strokeWidth={1.75} />{s.ahead}<ArrowUp size={10} strokeWidth={1.75} /></span>{/if}</button>
+      {:else if !noHead() && s.head !== "(detached)"}
+        <button class="ghost" onclick={publish} title="Publish branch (git push -u origin HEAD)"><CloudUpload size={12} strokeWidth={1.5} />Publish</button>
+      {/if}
+      <button class="ghost" onclick={() => newTerminal(git.root)} title="A terminal in {git.root}"><SquareTerminal size={12} strokeWidth={1.5} />Terminal</button>
+      <button class="ghost" onclick={() => startAgent(git.root)} title="Start an agent in {git.root}"><Bot size={12} strokeWidth={1.5} />Agent</button>
+    </div>
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected={tab === "changes"} onclick={() => (tab = "changes")}>Changes{#if s.files.length}<span class="n">{s.files.length}</span>{/if}</button>
+      <button role="tab" aria-selected={tab === "vs"} onclick={() => (tab = "vs")} title={bch ? `What ${branchName()} changed since it split off ${bch.base}` : "Nothing of its own against the main branch"}>vs {bch?.base ?? "main"}{#if bch}<span class="n">{bch.files.length}</span>{/if}</button>
+      <button role="tab" aria-selected={tab === "log"} onclick={() => (tab = "log")}>History</button>
+    </div>
     {#if git.op}
       {@const left = conflicts(s).length}
       <div class="banner">
@@ -357,6 +386,7 @@
         {/if}
       </div>
     {/if}
+    {#if tab === "changes"}
     <div class="commit">
       <input
         bind:value={git.draft}
@@ -365,7 +395,6 @@
         onkeydown={(e) => e.key === "Enter" && (e.preventDefault(), doCommit())}
       />
       <button class="primary" disabled={!git.draft.trim() || !!git.busy} onclick={doCommit}>{git.amend !== null ? "Amend" : "Commit"}</button>
-      <button class="icon-btn more" onclick={currentMenu} title="More actions: merge, rebase, finish branch, stash…" aria-label="More git actions"><Ellipsis size={15} strokeWidth={1.5} /></button>
     </div>
     {#if git.amend !== null}
       <div class="amending">
@@ -374,27 +403,8 @@
       </div>
     {/if}
 
-    {#if bch}
-      <div class="section">
-        <button class="shead" onclick={() => (closed.branch = !closed.branch)} title="What {branchName()} changed since it split off {bch.base}: {bch.commits} commit{bch.commits === 1 ? '' : 's'}">
-          <span class="chev" class:open={!closed.branch}><ChevronRight size={12} strokeWidth={1.5} /></span>
-          <span class="stitle">Branch changes · vs {bch.base}</span>
-          <span class="count">{bch.files.length}</span>
-        </button>
-        {#if !closed.branch}
-          {#each bch.files as f (f.path)}
-            {@const l = bletter(f.st)}
-            <button class="row" title={f.orig ? `${f.orig} → ${f.path}` : f.path} onclick={() => openBranchFile(bch, f)}>
-              <span class="name">{name(f.path)}</span>
-              <span class="dir">{dir(f.path)}</span>
-              <span class="letter {l}">{l}</span>
-            </button>
-          {/each}
-        {/if}
-      </div>
-    {/if}
     {#if !groups.length}
-      <div class="clean">{bch ? "No uncommitted changes" : "No changes"}</div>
+      <div class="clean">No uncommitted changes</div>
     {/if}
     {#each groups as g (g.key)}
       <div class="section">
@@ -442,7 +452,30 @@
       </div>
     {/each}
     <GitStashes />
+    {:else if tab === "vs"}
+    {#if bch}
+      <div class="section">
+        <button class="shead" onclick={() => (closed.branch = !closed.branch)} title="What {branchName()} changed since it split off {bch.base}: {bch.commits} commit{bch.commits === 1 ? '' : 's'}">
+          <span class="chev" class:open={!closed.branch}><ChevronRight size={12} strokeWidth={1.5} /></span>
+          <span class="stitle">Branch changes · vs {bch.base}</span>
+          <span class="count">{bch.files.length}</span>
+        </button>
+        {#if !closed.branch}
+          {#each bch.files as f (f.path)}
+            {@const l = bletter(f.st)}
+            <button class="row" title={f.orig ? `${f.orig} → ${f.path}` : f.path} onclick={() => openBranchFile(bch, f)}>
+              <span class="name">{name(f.path)}</span>
+              <span class="dir">{dir(f.path)}</span>
+              <span class="letter {l}">{l}</span>
+            </button>
+          {/each}
+        {/if}
+      </div>
+    {/if}
+    {#if !bch}<div class="clean">Nothing of its own: no commits the main branch doesn't have</div>{/if}
+    {:else}
     <GitGraph />
+    {/if}
   </div>
 {/if}
 
@@ -544,8 +577,110 @@
     outline: none;
     transition: border-color var(--dur-quick) var(--ease-standard);
   }
-  .more {
-    align-self: center;
+  .dhead {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .bname {
+    display: inline-flex;
+    flex: 1;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 26px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: none;
+    color: var(--foreground);
+    font: 500 13px var(--font-mono);
+    cursor: pointer;
+  }
+  .bname span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .bname:hover {
+    background: var(--hover);
+  }
+  .dpath {
+    overflow: hidden;
+    padding: 0 6px;
+    color: var(--muted-foreground);
+    font: 10.5px var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    direction: rtl; /* the end of a long path is the part that tells checkouts apart */
+    text-align: left;
+  }
+  .dacts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .dacts .ghost {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .dacts .ab {
+    display: inline-flex;
+    align-items: center;
+    color: var(--muted-foreground);
+    font: 10.5px var(--font-mono);
+  }
+  .busy :global(.spin) {
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .busy {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+  .tabs {
+    display: flex;
+    padding: 2px;
+    border-radius: var(--radius-md);
+    background: var(--hover);
+  }
+  .tabs button {
+    display: inline-flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 24px;
+    border: 0;
+    border-radius: calc(var(--radius-md) - 2px);
+    background: none;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tabs button[aria-selected="true"] {
+    background: var(--surface);
+    color: var(--foreground);
+    font-weight: 500;
+  }
+  .tabs .n {
+    color: var(--faint);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
   }
   .amending {
     display: flex;

@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { ChevronRight, FolderGit2, GitBranch } from "@lucide/svelte";
+  import { Bot, ChevronRight, FolderGit2, GitBranch } from "@lucide/svelte";
   import { app, scopeDir, setScope } from "./state.svelte";
   import { branchChanges } from "./gitBranch";
   import { openBranchFile } from "./GitPanel.svelte";
-  import { addWorktree } from "./gitActions";
+  import { addWorktree, checkout } from "./gitActions";
+  import { git } from "./GitPanel.svelte";
+  import { startAgent } from "./CreateButton.svelte";
   import type { BranchChanges } from "./gitOps";
 
   // A branch that has no worktree, looked at from its commits: nothing is checked out, so nothing here can change it.
@@ -31,7 +33,8 @@
     <div class="bsub">Not checked out in any worktree, so it's shown read-only, from its commits.</div>
     <div class="bactions">
       <button class="ghost" onclick={() => addWorktree(ref)} title="Check it out in a new worktree beside the main one"><FolderGit2 size={13} strokeWidth={1.5} />Create worktree</button>
-      <button class="ghost" onclick={() => setScope("")}>Back</button>
+      <button class="ghost" onclick={async () => { const at = await addWorktree(ref, git.root, false); if (at) startAgent(at); }} title="Check it out in a new worktree and start an agent there"><Bot size={13} strokeWidth={1.5} />Start agent here</button>
+      <button class="ghost" onclick={async () => { const root = git.root; setScope(root); await checkout(ref); }} title="Switch the main checkout to it">Check out</button>
     </div>
   </div>
   {#if changes === undefined}

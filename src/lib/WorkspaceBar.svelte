@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MinDock from "./MinDock.svelte";
   import { GitPullRequest, Bell, BellOff, Brain, Flame, Gauge, LayoutGrid, Monitor, Moon, Plug, Sun, PanelLeft, PanelLeftClose, Plus, Settings, SlidersHorizontal, Swords, X } from "@lucide/svelte";
   import { PALETTES, setMode, theme, type Mode, type Palette } from "./theme.svelte";
   import { paletteName } from "./palette";
@@ -74,7 +75,7 @@
     cols: "Every pane a column",
     main: "The focused pane large on the left, the rest stacked beside it",
     grid: "Rows and columns, as square as it gets",
-    focus: "Only the focused pane; the rest wait in the status bar",
+    focus: "Only the focused pane; the rest wait in the bar above",
   };
 
   /** How the panes are tiled (⌥⌘1…5). */
@@ -222,6 +223,7 @@
   <button class="icon-btn" onclick={add} title="New workspace, or open one"><Plus size={14} strokeWidth={1.5} /></button>
   </div>
   <span class="drag" data-tauri-drag-region></span>
+  <MinDock />
   <div class="dock glass">
   <button class="icon-btn" onclick={layoutMenu} title="Layout: {PRESET_NAMES[app.board.preset]}" aria-label="Layout">
     <LayoutGrid size={14} strokeWidth={1.5} />

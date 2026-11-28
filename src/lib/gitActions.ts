@@ -1,13 +1,13 @@
-// Git actions behind the menus: the status bar's branch (click to switch, right-click for the rest), the Git panel's
-// "…" button, and right-clicking a commit or a branch in the graph. They run through GitPanel's `op` (busy label,
-// errors, refresh; stopping on conflicts offers the ways out).
+// Git actions behind the menus: Source Control's branch (click to switch, right-click or "…" for the rest), and
+// right-clicking a commit or a branch in the graph. They run through GitPanel's `op` (busy label, errors, refresh;
+// stopping on conflicts offers the ways out).
 import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { askAgent, branchName, Cancelled, fail, fetch, git, op, publish, push, pushed, pushForce, run } from "./GitPanel.svelte";
 import { pick, prompt, type Item } from "./QuickPick.svelte";
-import { openFolder } from "./workspaces.svelte";
 import { app, copyText, forgetFolder, openDiff, scopeDir, setScope } from "./state.svelte";
 import { shells, type Shell } from "./agents.svelte";
+import { refreshRepos } from "./repos.svelte";
 import { popupMenu, sep, type MenuEntry } from "./contextMenu";
 import { blockedByChanges, branchTasks, commitTasks, conflictPrompt, defaultBranch, finishStrategies, historyPrompt, mergeArgs, parseNameStatus, parseRefs, parseWorktrees, REF_ARGS, strategies, type MergeStrategy, type Ref } from "./gitOps";
 import type { Commit } from "./graph";
@@ -124,53 +124,33 @@ async function createBranch(at: string) {
   if (name) await guarded("Switching branches", ["switch", "-c", name, ...(at === "HEAD" ? [] : [at])]);
 }
 
-/** A worktree for branch `name` (made if new) beside the main one: <main>-<branch>. Offers to look at it. */
-export async function addWorktree(name: string, wts?: Awaited<ReturnType<typeof worktrees>>) {
-  wts ??= await worktrees();
+/** A worktree for branch `name` (made if new) beside repo `at`'s main checkout: <main>-<branch>. Returns its path.
+ * With `look`, offers to look at it. */
+export async function addWorktree(name: string, at = git.root, look = true) {
+  const wts = await runIn(at, ["worktree", "list", "--porcelain"]).then(parseWorktrees, () => []);
   if (!name || !wts.length) return;
   const path = `${wts[0].path}-${name.replace(/[^\w.-]+/g, "-")}`;
-  const exists = await run(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]).then(() => true, () => false);
-  const local = !exists && (await run(["rev-parse", "--verify", "--quiet", `refs/remotes/${name}`]).then(() => true, () => false));
-  const args = exists ? ["worktree", "add", path, name] : local ? ["worktree", "add", "--track", "-b", name.slice(name.indexOf("/") + 1), path, name] : ["worktree", "add", "-b", name, path];
-  if (await op(args)) {
-    if (await ask(`Worktree created at ${path}. Look at it now?`)) goTo(path);
-  }
+  const has = (ref: string) => runIn(at, ["rev-parse", "--verify", "--quiet", ref]).then(() => true, () => false);
+  const exists = await has(`refs/heads/${name}`);
+  const remote = !exists && (await has(`refs/remotes/${name}`));
+  const args = exists ? ["worktree", "add", path, name] : remote ? ["worktree", "add", "--track", "-b", name.slice(name.indexOf("/") + 1), path, name] : ["worktree", "add", "-b", name, path];
+  if (!(await op(() => runIn(at, args)))) return;
+  refreshRepos();
+  if (look && (await ask(`Worktree created at ${path}. Look at it now?`))) goTo(path);
+  return path;
 }
 
-/** Agents (and which) in checkout `dir`, by the checkout their folder is in, when known. */
-const agentsIn = (dir: string) =>
-  [...new Set(Object.values(shells.all).filter((s) => s.agent && (app.repos[s.cwd]?.root ? app.repos[s.cwd].root === dir : under(s.cwd, dir))).map((s) => s.agent))];
-
-/** What Source Control looks at in this repo: any of its worktrees (agents' ones are marked), or a branch that has no
- * worktree (read-only, from its commits). Focusing a pane in another repo moves it there again. */
-export async function pickScope() {
-  if (!git.root) return void (await message("This folder is not a git repository."));
-  const [wts, list] = await Promise.all([worktrees(), refs()]);
-  const inWt = new Set(wts.map((w) => w.branch));
-  const locals = new Set(list.filter((r) => !r.remote).map((r) => r.name));
-  const loose = list.filter((r) => !inWt.has(r.name) && !(r.remote && locals.has(r.name.slice(r.name.indexOf("/") + 1))));
-  const here = app.scopeRef ? "" : git.root;
-  const items: Item[] = [
-    { label: "+ Create new worktree…", value: "\0new" },
-    ...wts.map((w, i) => {
-      const who = agentsIn(w.path);
-      return { label: base(w.path), detail: `${w.branch} · ${w.path}`, hint: [w.path === here ? "viewing" : i === 0 ? "main" : "", ...who].filter(Boolean).join(" · "), value: `wt:${w.path}` };
-    }),
-    ...loose.map((r) => ({ label: r.name, detail: `${r.sha} · ${r.subject}`, hint: r.name === app.scopeRef ? "viewing" : "no worktree · read-only", value: `ref:${r.name}` })),
-  ];
-  if (app.scope && !(app.scope + "/").startsWith(app.workspace + "/")) items.push({ label: `Open ${base(scopeDir())} as its own workspace`, detail: "its own layout and terminals", value: "\0ws" });
-  if (app.scopeRef) items.push({ label: `Back to ${base(git.root)}`, detail: git.root, value: "\0home" });
-  const v = await pick("Look at a worktree or branch", items);
-  if (!v) return;
-  if (v === "\0new") return addWorktree((await prompt("Branch for the new worktree (existing or new)")) ?? "", wts);
-  if (v === "\0ws") return openFolder(scopeDir());
-  if (v === "\0home") return setScope(git.root);
-  if (v.startsWith("ref:")) return setScope(git.root, v.slice(4));
-  setScope(v.slice(3));
+/** Remove linked worktrees and delete their (merged) branches: Source Control's "Done" fold. */
+export async function removeDone(at: string, wts: { path: string; branch: string }[]) {
+  if (!wts.length || !(await ask(`Remove ${wts.length === 1 ? `the worktree ${base(wts[0].path)}` : `${wts.length} worktrees`} and delete ${wts.length === 1 ? "its branch" : "their branches"}? They are merged and have no changes.`))) return;
+  await op(async () => {
+    for (const w of wts) {
+      await runIn(at, ["worktree", "remove", w.path]);
+      await runIn(at, ["branch", "-d", w.branch]);
+    }
+  }, "Removing worktrees");
+  refreshRepos();
 }
-
-/** The status bar's worktree button. */
-export const switchWorktree = pickScope;
 
 // Merging and rebasing
 
@@ -430,7 +410,7 @@ async function agentCustom() {
 
 // Menus
 
-/** The current branch's menu: the Git panel's "…" button and right-clicking the branch in the status bar. */
+/** The current branch's menu: Source Control's "…" button, or right-clicking its branch. */
 export async function currentMenu() {
   const s = git.status;
   if (!git.root || !s) return;

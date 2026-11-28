@@ -126,7 +126,7 @@
   --fi-gray: oklch(0.58 0.015 75);
   --fi-gold: var(--gold);
   --fi-folder: oklch(0.66 0.11 80);
-  /* One per git repo in the workspace folder (repos.svelte.ts): tree guide, Source Control, pane headers, status bar */
+  /* One per git repo in the workspace folder (repos.svelte.ts): tree guide, Source Control, pane headers */
   --repo-1: var(--fi-teal);
   --repo-2: var(--fi-violet);
   --repo-3: var(--fi-orange);

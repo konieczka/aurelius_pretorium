@@ -135,7 +135,7 @@
 {/snippet}
 {#snippet actions()}
   <span class="acts">
-    <button class="icon-btn" onclick={() => minimizeTab(tab.id)} title="Minimize to the status bar" aria-label="Minimize"><Minus size={13} strokeWidth={1.5} /></button>
+    <button class="icon-btn" onclick={() => minimizeTab(tab.id)} title="Minimize (it waits in the bar above)" aria-label="Minimize"><Minus size={13} strokeWidth={1.5} /></button>
     <button class="icon-btn" onclick={() => closeTab(tab.id)} title="Close (⌘W)" aria-label="Close"><X size={13} strokeWidth={1.5} /></button>
   </span>
 {/snippet}

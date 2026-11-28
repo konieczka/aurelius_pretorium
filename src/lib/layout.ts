@@ -1,4 +1,4 @@
-// A workspace's panes: one tab each, in order, tiled by a layout preset; minimized ones wait in the status bar.
+// A workspace's panes: one tab each, in order, tiled by a layout preset; minimized ones wait in the workspace bar.
 // Ops mutate in place (works on plain objects and on Svelte $state proxies).
 
 export type Tab =
@@ -79,7 +79,7 @@ export function swap(b: Board, a: string, c: string) {
   [b.items[i], b.items[j]] = [b.items[j], b.items[i]];
 }
 
-/** Park a pane in the status bar (its shell keeps running). Returns the pane to focus instead. */
+/** Park a pane in the workspace bar (its shell keeps running). Returns the pane to focus instead. */
 export function minimize(b: Board, id: string): string {
   if (!findTab(b, id) || b.hidden.includes(id)) return "";
   b.hidden.push(id);
