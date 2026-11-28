@@ -3,9 +3,11 @@
   import { listen } from "@tauri-apps/api/event";
   import { message } from "@tauri-apps/plugin-dialog";
   import { popupMenu, sep } from "./contextMenu";
+  import { repoFor, repos } from "./repos.svelte";
+  import { made, startAgent } from "./CreateButton.svelte";
   import {
     addFiles, app, clipboardFiles, clipFile, copyText, deleteSelected, droppedPaths, finishCreate, finishRename, markDragTarget, moveInto, openDiff, openFile,
-    paste, scopeDir, startCreate, takeDragTarget,
+    newTerminal, paste, scopeDir, startCreate, takeDragTarget,
   } from "./state.svelte";
 
   // Drag and drop onto folder `dir` (a row, or the sidebar's empty space for the root): a tree entry moves there,
@@ -47,14 +49,18 @@
     ev.stopPropagation();
     const dir = isDir ? path : path.slice(0, path.lastIndexOf("/"));
     if (app.scopeRef) return; // a branch's files, read-only
-    const root = path === scopeDir();
+    const root = path === app.workspace;
     app.selectedDir = dir;
     app.selectedPath = root ? "" : path;
     const canPaste = (await clipboardFiles()).length > 0;
     const create = (kind: "file" | "dir") => () => ((app.selectedDir = dir), startCreate(kind));
+    const inRepo = repos.list.some((r) => r.root === dir);
     await popupMenu([
       { text: "New File…", action: create("file") },
       { text: "New Folder…", action: create("dir") },
+      sep,
+      { text: "New Agent Here", action: () => startAgent(dir, undefined, made.ownWorktree && inRepo) },
+      { text: "New Terminal Here", action: () => newTerminal(dir) },
       sep,
       { text: "Reveal in Finder", action: () => invoke("reveal_path", { path }).catch(() => {}) },
       sep,
@@ -65,7 +71,7 @@
       { text: "Paste", accelerator: "CmdOrCtrl+V", enabled: canPaste, action: () => paste(dir) },
       sep,
       { text: "Copy Path", action: () => copyText(path) },
-      { text: "Copy Relative Path", action: () => copyText(path.slice(scopeDir().length + 1) || ".") },
+      { text: "Copy Relative Path", action: () => copyText(path.slice((repoFor(path)?.root ?? app.workspace).length + 1) || ".") }, // to its repo
       ...(root ? [] : [
         sep,
         { text: "Rename…", action: () => (app.renaming = path) },
@@ -76,16 +82,17 @@
 </script>
 
 <script lang="ts">
-  import { ChevronRight, FilePlus, FolderPlus } from "@lucide/svelte";
+  import { ChevronRight, FilePlus, FolderGit2, FolderPlus, GitBranch } from "@lucide/svelte";
   import FileTree from "./FileTree.svelte";
-  import { git } from "./GitPanel.svelte";
   import { decoFor } from "./gitStatus";
+  import { decoOf, summary } from "./repos.svelte";
   import { fileIcon, folderIcon } from "./fileIcons";
 
   type Entry = { name: string; is_dir: boolean };
   const noMark = { mark: undefined, ignored: false };
   const markTitle = { M: "Modified", A: "Added", U: "Untracked", R: "Renamed", D: "Deleted", C: "Conflict" };
-  let { path, depth = 0 }: { path: string; depth?: number } = $props();
+  // tint: the color of the repo this level is in (its indent guide shows it)
+  let { path, depth = 0, tint = 0 }: { path: string; depth?: number; tint?: number } = $props();
   let entries = $state<Entry[]>([]);
 
   // With a scope ref, the folder isn't on disk: its entries come from the branch's commit (`path` is where it would be).
@@ -125,7 +132,7 @@
   {/if}
 {/snippet}
 
-<div class="level" class:nested={depth > 0}>
+<div class="level" class:nested={depth > 0} class:tinted={!!tint} style:--rc={tint ? `var(--repo-${tint})` : undefined}>
   {#if app.creating?.dir === path}
     <div class="row creating">
       <span class="chev"></span>
@@ -163,9 +170,14 @@
         />
       </div>
     {:else}
-      {@const d = ref ? noMark : decoFor(git.deco, git.root, full, e.is_dir)}
+      {@const dd = ref ? null : decoOf(full)}
+      {@const d = dd ? decoFor(dd.deco, dd.root, full, e.is_dir) : noMark}
+      {@const rp = !ref && e.is_dir ? repos.list.find((r) => r.root === full) : undefined}
+      {@const rs = rp && summary(rp)}
       <button
         class="row"
+        class:repo={!!rp}
+        style:--rc={rp ? `var(--repo-${rp.color})` : undefined}
         class:ignored={d.ignored}
         data-mark={d.mark}
         class:active={full === app.selectedPath}
@@ -189,14 +201,19 @@
         <span class="chev" class:open={app.expanded[full]}>
           {#if e.is_dir}<ChevronRight size={12} strokeWidth={1.5} />{/if}
         </span>
-        {@render icon(e.name, e.is_dir, app.expanded[full])}
+        {#if rs}<FolderGit2 size={15} strokeWidth={1.6} style="color: var(--rc)" />{:else}{@render icon(e.name, e.is_dir, app.expanded[full])}{/if}
         <span class="name">{e.name}</span>
-        {#if d.mark && e.is_dir}<span class="git-mark dot" title="Contains changes"></span>
+        {#if rs}
+          <!-- A repo of its own: its branch, and where it stands against its upstream -->
+          {#if rs.head}<span class="br" title="Branch"><GitBranch size={10} strokeWidth={1.75} />{rs.head}</span>{/if}
+          {#if rs.behind || rs.ahead}<span class="ab">{rs.behind ? `↓${rs.behind}` : ""}{rs.ahead ? `↑${rs.ahead}` : ""}</span>{/if}
+          {#if rs.changes}<span class="cnt" title="{rs.changes} changed">{rs.changes}</span>{/if}
+        {:else if d.mark && e.is_dir}<span class="git-mark dot" title="Contains changes"></span>
         {:else if d.mark}<span class="git-mark" title={markTitle[d.mark]}>{d.mark === "C" ? "!" : d.mark}</span>{/if}
       </button>
     {/if}
     {#if e.is_dir && app.expanded[full]}
-      <FileTree path={full} depth={depth + 1} />
+      <FileTree path={full} depth={depth + 1} tint={repos.list.find((r) => r.root === full)?.color ?? tint} />
     {/if}
   {/each}
 </div>
@@ -211,6 +228,11 @@
   /* Indent guides show while the tree is hovered; the selected entry's guide stays lit. */
   :global(.tree:hover) .level.nested {
     border-left-color: color-mix(in oklch, var(--muted-foreground) 22%, transparent);
+  }
+  /* Inside a repo the guide is always on, in the repo's color */
+  .level.nested.tinted,
+  :global(.tree:hover) .level.nested.tinted {
+    border-left-color: color-mix(in oklch, var(--rc) 40%, transparent);
   }
   .level.nested:has(> .row.active) {
     border-left-color: color-mix(in oklch, var(--gold) 45%, transparent);
@@ -235,6 +257,38 @@
   }
   .row:hover {
     background: var(--hover);
+  }
+  .row.repo {
+    font-weight: 500;
+  }
+  .br {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    max-width: 96px;
+    overflow: hidden;
+    padding: 0 5px;
+    border-radius: 5px;
+    background: color-mix(in oklch, var(--rc) 12%, transparent);
+    color: var(--muted-foreground);
+    font: 400 10.5px var(--font-mono);
+    text-overflow: ellipsis;
+  }
+  .ab {
+    color: var(--muted-foreground);
+    font: 400 10.5px var(--font-mono);
+  }
+  .cnt {
+    margin-left: auto;
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: color-mix(in oklch, var(--rc) 22%, transparent);
+    font-size: 10.5px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
   }
   /* Gold marks selection */
   .row.active {

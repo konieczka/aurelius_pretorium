@@ -4,7 +4,7 @@ import type { Shell } from "./agents.svelte";
 import type { Tab } from "./layout";
 
 const term = (id: string, more: Partial<Tab & { kind: "term" }> = {}): Tab => ({ id, kind: "term", cwd: "/p", ...more });
-const shell = (more: Partial<Shell>): Shell => ({ agent: "claude", quiet: null, title: "", cwd: "/p", busy: false, attention: false, asking: null, since: 0, ...more });
+const shell = (more: Partial<Shell>): Shell => ({ agent: "claude", quiet: null, title: "", cwd: "/p", busy: false, attention: false, asking: null, since: 0, doing: null, job: null, ...more });
 
 test("one row per agent, most urgent first", () => {
   const rows = fleetRows(

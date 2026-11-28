@@ -4,19 +4,20 @@
   import * as L from "$lib/layout";
   import { app } from "$lib/state.svelte";
   import Infra, { watchInfra } from "$lib/Infra.svelte";
-  import Node from "$lib/Node.svelte";
+  import Board from "$lib/Board.svelte";
+  import CreateButton from "$lib/CreateButton.svelte";
   import QuickPick from "$lib/QuickPick.svelte";
 
   app.workspace = import.meta.env.VITE_E2E_WORKSPACE ?? "";
   app.recent = [app.workspace];
   app.sidebar = "infra";
-  app.root = L.rootWith(L.pane([]));
+  app.board = L.board();
   $effect(watchInfra);
 </script>
 
 <div class="e2e">
   <aside class="glass" aria-label="Servers"><Infra /></aside>
-  <main><Node bind:node={app.root} /></main>
+  <main><Board /><CreateButton /></main>
 </div>
 <QuickPick />
 
@@ -35,6 +36,7 @@
     border-radius: var(--r-island);
   }
   main {
+    position: relative;
     display: flex;
     min-width: 0;
     min-height: 0;

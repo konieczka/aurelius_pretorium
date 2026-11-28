@@ -84,6 +84,12 @@ impl Signals {
         prompt_in(&s.rows(0, s.size().1).collect::<Vec<_>>())
     }
 
+    /// The agent's latest step on screen (for its pane's header): see `doing_in`.
+    pub fn doing(&self) -> Option<String> {
+        let s = self.screen.screen();
+        doing_in(&s.rows(0, s.size().1).collect::<Vec<_>>())
+    }
+
     /// OSC 0/2 set the title. Bell-likes are the notification escapes agents can be set to use: OSC 9 (iTerm2; with a
     /// number first it's ConEmu's progress instead), 777 notify (rxvt), 99 (kitty).
     fn osc_done(&mut self) {
@@ -138,6 +144,21 @@ fn prompt_in(rows: &[String]) -> Option<Ask> {
     }
     let footer = lines[first..].iter().any(|l| FOOTERS.iter().any(|f| l.contains(f)));
     (choices.iter().any(|(_, c, _)| *c) && (head.is_some() || footer)).then_some(Ask::Question)
+}
+
+// What an agent is at, read off the screen: the last step it drew. Claude Code marks steps and replies with "⏺"
+// ("⏺ Update(src/app.ts)", "⏺ Running the tests now."), Codex with "•" ("• Ran cargo test", "• Edited 2 files"). Their
+// spinner lines ("✻ Pondering… (esc to interrupt)", "• Working (3s • esc to interrupt)") say only that it works.
+const STEP: [char; 2] = ['⏺', '•'];
+const LONGEST: usize = 160;
+
+fn doing_in(rows: &[String]) -> Option<String> {
+    rows.iter()
+        .rev()
+        .map(|r| r.trim_matches(|c: char| c.is_whitespace() || FRAME.contains(&c)))
+        .filter(|l| !l.to_lowercase().contains("esc to interrupt"))
+        .find_map(|l| l.strip_prefix(STEP).map(str::trim).filter(|t| !t.is_empty()))
+        .map(|t| t.chars().take(LONGEST).collect())
 }
 
 /// A numbered choice ("❯ 1. Yes", "2) No", Muse's "2  Allow ..."): whether the cursor is on it, and its text.
@@ -542,6 +563,20 @@ mod tests {
         w.step(at(3000), Some("agy"), "", Some(10), false, false);
         w.step(at(7000), Some("agy"), "", Some(1600), false, false);
         assert!(w.attention);
+    }
+
+    #[test]
+    fn the_last_step_on_screen_is_what_it_does() {
+        let doing = |text: &[u8]| {
+            let mut s = Signals::default();
+            s.feed(text);
+            s.doing()
+        };
+        let claude = "⏺ I'll read the panel first.\r\n\r\n⏺ Read(src/lib/GitPanel.svelte)\r\n  ⎿  Read 40 lines\r\n\r\n✻ Pondering… (12s · esc to interrupt)\r\n╭──────╮\r\n│ >    │\r\n╰──────╯";
+        assert_eq!(doing(claude.as_bytes()).as_deref(), Some("Read(src/lib/GitPanel.svelte)"));
+        let codex = "• Ran cargo test\r\n  └ ok\r\n\r\n• Working (3s • esc to interrupt)\r\n› ";
+        assert_eq!(doing(codex.as_bytes()).as_deref(), Some("Ran cargo test"));
+        assert_eq!(doing(b"$ ls\r\nsrc  docs\r\n"), None);
     }
 
     fn screen(text: &[u8]) -> Option<Ask> {

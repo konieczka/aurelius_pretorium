@@ -1,9 +1,26 @@
 import { invoke } from "@tauri-apps/api/core";
 import * as L from "./layout";
-import { allTabs, app, refreshRepoIfStale, repoKey } from "./state.svelte";
+import { allTabs, app, onScreen, refreshRepoIfStale, repoKey } from "./state.svelte";
 import type { Provider } from "./usageStats";
 import { turnDone, type Turn } from "./agentTurn";
 import { resumeCommand, type Resume } from "./taskLaunch";
+import { mainBranch } from "./gitBranch";
+import { parseShortstat, type DiffSize } from "./forum";
+
+/** What each agent's checkout changed since it split off the main branch, committed or not (its pane's header), by its
+ * folder. Untracked files aren't counted. */
+export const diffs = $state<Record<string, DiffSize>>({});
+async function refreshDiff(cwd: string) {
+  const git = (args: string[]) => invoke<string>("git", { cwd, args }).then((o) => o.trim());
+  try {
+    const base = await mainBranch(cwd);
+    const d = parseShortstat(base ? await git(["diff", "--shortstat", await git(["merge-base", base, "HEAD"])]) : "");
+    const was = diffs[cwd];
+    if (!was || was.files !== d.files || was.added !== d.added || was.removed !== d.removed) diffs[cwd] = d;
+  } catch {
+    delete diffs[cwd];
+  }
+}
 
 // Coding agents running in terminals. A term tab's `agent` is the agent its shell last had in the foreground; it's
 // saved with the layout, so a shell started fresh for the tab (app relaunch, workspace reopened) starts it again, back
@@ -24,6 +41,8 @@ export type Shell = {
   attention: boolean; // it rang, or finished, while no window had it on screen
   asking: "question" | "approval" | null; // a prompt is up that hasn't been typed into
   since: number; // ms since the agent came or went, or started or stopped working (as of `polled`)
+  doing: string | null; // the agent's latest step on screen ("Read(src/app.ts)")
+  job: string | null; // what runs in the foreground when it isn't an agent ("pnpm dev")
 };
 export const shells = $state({ all: {} as Record<string, Shell>, polled: 0 });
 
@@ -86,8 +105,8 @@ function runScripts(found: Record<string, Shell>, now: number) {
   }
 }
 
-/** Tabs on screen here: the active tab of each pane, if this window has focus. */
-const inView = () => (document.hasFocus() ? L.panes(app.root).flatMap((p) => p.tabs[p.active]?.id ?? []) : []);
+/** Tabs on screen here (panes not minimized), if this window has focus. */
+const inView = () => (document.hasFocus() ? onScreen().map((t) => t.id) : []);
 
 let branchesAt = 0;
 
@@ -117,7 +136,8 @@ async function poll() {
   const every = document.hasFocus() ? 3000 : 15_000;
   if (document.visibilityState === "visible" && now - branchesAt >= every) {
     branchesAt = now;
-    new Set(allTabs().flatMap((t) => (t.kind === "term" && found[t.id]?.agent ? repoKey(t) : []))).forEach((k) => refreshRepoIfStale(k, 2500));
+    const working = new Set(allTabs().flatMap((t) => (t.kind === "term" && found[t.id]?.agent ? repoKey(t) : [])));
+    working.forEach((k) => (refreshRepoIfStale(k, 2500), refreshDiff(k)));
   }
   for (const [id, s] of Object.entries(found)) {
     const a = s.busy ? "busy" : s.attention ? "attention" : undefined;

@@ -17,6 +17,7 @@ mod hooks;
 mod logins;
 pub(crate) mod infra;
 mod mcp;
+mod repos;
 mod resume;
 mod skills;
 mod stats;
@@ -389,6 +390,8 @@ struct Shell {
     attention: bool, // the agent rang, or finished, while no window had it on screen
     asking: Option<status::Ask>, // a prompt is up, waiting on the user
     since: u64,      // ms since the agent came or went, or started or stopped working
+    doing: Option<String>, // the agent's latest step on screen (its pane's header)
+    job: Option<String>,   // what runs in the foreground when it isn't an agent ("pnpm dev"); None at the prompt
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -412,10 +415,15 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
         }
     }
     let with_job: std::collections::HashSet<String> = jobs.iter().map(|(id, _)| id.clone()).collect();
+    let leaders: HashMap<String, i32> = jobs.iter().cloned().collect();
     let mut agents: HashMap<String, (&'static str, Vec<u32>)> = HashMap::new(); // tab id -> agent, its processes
+    let mut commands: HashMap<String, String> = HashMap::new(); // tab id -> its job's command, as typed
     if !jobs.is_empty() {
         // Any process in the job counts: the agent may be a child of a wrapper.
         for (id, pid, args) in tauri::async_runtime::spawn_blocking(move || jobs_processes(jobs)).await.map_err(err)?? {
+            if leaders.get(&id) == Some(&(pid as i32)) {
+                commands.insert(id.clone(), job_label(&args));
+            }
             if let Some(agent) = agent_in(&args) {
                 agents.entry(id).or_insert((agent, vec![])).1.push(pid);
             }
@@ -475,6 +483,7 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
             o.asks.clear(); // whoever asked is gone
         }
         let screen = agent.and_then(|_| o.signals.prompt());
+        let doing = agent.and_then(|_| o.signals.doing());
         let (asking, asked) = o.asks.check(screen);
         let busy = s.watch.step(now, agent, &o.signals.title, quiet, rang, asked);
         if let Some(cue) = s.watch.cue.take() {
@@ -489,6 +498,8 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
             attention: s.watch.attention,
             asking,
             since: now.saturating_duration_since(s.watch.changed).as_millis() as u64,
+            doing,
+            job: if agent.is_none() { commands.get(id).cloned() } else { None },
         });
     }
     let due = !looks.is_empty() && {
@@ -521,6 +532,17 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
         let _ = app.emit("agent-cue", c);
     }
     Ok(shells)
+}
+
+/// A job's command line as you'd type it: program names without their folders, and an interpreter left out when it runs
+/// a script ("/usr/local/bin/node /opt/homebrew/bin/pnpm dev" -> "pnpm dev").
+fn job_label(args: &str) -> String {
+    let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
+    let words: Vec<&str> = args.split_whitespace().collect();
+    let Some(first) = words.first() else { return String::new() };
+    let script = ["node", "bun", "deno", "python", "python3", "ruby", "perl"].contains(&base(first).as_str()) && words.get(1).is_some_and(|w| w.contains('/'));
+    let rest = if script { &words[1..] } else { &words[..] };
+    std::iter::once(base(rest[0])).chain(rest[1..].iter().map(|w| w.to_string())).collect::<Vec<_>>().join(" ")
 }
 
 /// The processes of each job (tab id, its foreground process group), with their command lines: (tab id, pid, args).
@@ -1321,8 +1343,8 @@ pub fn run() {
                 &Submenu::with_items(h, "File", true, &[
                     &item("key:t", "New Terminal", "CmdOrCtrl+T")?, &item("key:shift+t", "New Browser Tab", "CmdOrCtrl+Shift+T")?,
                     &item("key:n", "New Note", "CmdOrCtrl+N")?, &P::separator(h)?,
-                    &item("key:o", "Open Folder…", "CmdOrCtrl+O")?, &item("key:p", "Switch Folder…", "CmdOrCtrl+P")?, &P::separator(h)?,
-                    &item("key:w", "Close Tab", "CmdOrCtrl+W")?,
+                    &item("key:o", "Open Folder…", "CmdOrCtrl+O")?, &item("key:p", "Open Recent…", "CmdOrCtrl+P")?, &P::separator(h)?,
+                    &item("key:w", "Close Pane", "CmdOrCtrl+W")?,
                 ])?,
                 &Submenu::with_items(h, "Edit", true, &[
                     &P::undo(h, None)?, &P::redo(h, None)?, &P::separator(h)?,
@@ -1330,7 +1352,7 @@ pub fn run() {
                 ])?,
                 &Submenu::with_items(h, "View", true, &[
                     &item("reload", "Reload", "CmdOrCtrl+R")?, &item("force-reload", "Force Reload", "CmdOrCtrl+Shift+R")?, &P::separator(h)?,
-                    &item("key:b", "Toggle Sidebar", "CmdOrCtrl+B")?, &item("key:shift+y", "War Table", "CmdOrCtrl+Shift+Y")?, &item("key:d", "Split Right", "CmdOrCtrl+D")?, &item("key:shift+d", "Split Down", "CmdOrCtrl+Shift+D")?, &P::separator(h)?,
+                    &item("key:b", "Toggle Sidebar", "CmdOrCtrl+B")?, &item("key:shift+y", "War Table", "CmdOrCtrl+Shift+Y")?, &P::separator(h)?,
                     &item("key:l", "Open Location", "CmdOrCtrl+L")?, &item("key:[", "Back", "CmdOrCtrl+[")?, &item("key:]", "Forward", "CmdOrCtrl+]")?, &P::separator(h)?,
                     &item("zoom-reset", "Actual Size", "CmdOrCtrl+0")?, &item("zoom-in", "Zoom In", "CmdOrCtrl+=")?, &item("zoom-out", "Zoom Out", "CmdOrCtrl+-")?,
                 ])?,
@@ -1400,7 +1422,7 @@ pub fn run() {
         .manage(Awake::default())
         .manage(db::Dbs::default())
         .invoke_handler(tauri::generate_handler![
-            follow_cursor, mouse_down, pty_open, pty_write, pty_resize, pty_kill, agent_resume, pty_status, list_dir, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
+            follow_cursor, mouse_down, pty_open, pty_write, pty_resize, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
             web::web_show, web::web_hide, web::web_close, web::web_hide_all, web::web_navigate, web::web_go, web::web_reload, web::web_stop, web::web_focus, web::web_focused,
             logins::web_login_answer, logins::web_login_fill, logins::web_login_forget,
             forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set
@@ -1411,6 +1433,14 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_job_reads_as_typed() {
+        assert_eq!(super::job_label("/usr/local/bin/node /opt/homebrew/bin/pnpm tauri dev"), "pnpm tauri dev");
+        assert_eq!(super::job_label("/usr/bin/python3 -m http.server 8000"), "python3 -m http.server 8000");
+        assert_eq!(super::job_label("cargo run"), "cargo run");
+        assert_eq!(super::job_label(""), "");
+    }
+
     use super::{flush_output, Output, BATCH};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;

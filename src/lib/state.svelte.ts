@@ -32,15 +32,14 @@ export type SidebarMode = "files" | "git" | "fleet" | "infra";
 const sidebarOrder: SidebarMode[] = ["fleet", "files", "git", "infra"];
 
 export const app = $state({
-  workspace: "", // the workspace's own folder: its name in the sidebar, and where Git and the tree look unless a scope says otherwise
-  scope: "", // folder (a worktree, usually) the Files and Source Control views show; "" = the workspace folder
+  workspace: "", // the workspace's folder, for good: the file tree's root
+  scope: "", // the checkout Source Control and the status bar are on: the focused pane's repo; "" = the workspace folder
   scopeRef: "", // a branch with no worktree, shown read-only from its commits; scope is then any checkout of the repo
-  scopeFollow: load<boolean>("scopeFollow", false), // the scope follows the repo of the focused terminal
-  root: L.rootWith(L.pane()),
-  minimized: [] as L.Minimized[], // terminal tabs parked in the status bar, oldest first
+  board: L.board(), // the workspace's panes, one tab each; minimized ones wait in the status bar
   recent: load<string[]>("recent", []), // opened folders, most recent first
   repos: {} as Record<string, Repo>, // folder -> its git checkout, for the header above each tab
-  focused: "", // pane id
+  focused: "", // id of the focused pane's tab
+  floating: false, // a menu of ours (the + button's) is over the panes: pages (native views, drawn above) step aside
   dirty: {} as Record<string, boolean>, // tab id -> unsaved
   titles: {} as Record<string, string>, // tab id -> terminal title
   treeVersion: 0,
@@ -62,15 +61,15 @@ export const app = $state({
   treeFocused: false, // last interaction was in the sidebar: ⌘Z / ⌘⌫ go to the tree, not the editor/terminal
 });
 
-/** The folder Files and Source Control show, and new terminals start in. */
+/** The checkout Source Control is on (the focused pane's repo), where new terminals start. */
 export const scopeDir = () => app.scope || app.workspace;
-/** Look at another worktree (or, with `ref`, at a branch that has none) without leaving the workspace: its layout, tabs
- * and terminals stay as they are. */
+/** Put Source Control on another checkout (or, with `ref`, on a branch that has none) without leaving the workspace: its
+ * layout, tabs and terminals stay as they are. The tree shows the workspace folder either way, unless a branch is shown. */
 export function setScope(dir: string, ref = "") {
-  const was = scopeDir();
+  const was = app.scopeRef ? scopeDir() : app.workspace;
   app.scope = dir === app.workspace ? "" : dir;
   app.scopeRef = ref;
-  if (scopeDir() !== was) {
+  if ((app.scopeRef ? scopeDir() : app.workspace) !== was) {
     app.selectedDir = scopeDir();
     app.selectedPath = "";
     app.creating = null;
@@ -81,14 +80,9 @@ export function setScope(dir: string, ref = "") {
 /** Review what an agent did: the sidebar's Source Control shows the checkout `folder` is in (its worktree). */
 export async function reviewFolder(folder: string) {
   await refreshRepo(folder);
-  setScopeFollow(false);
   setScope(app.repos[folder]?.root || folder);
   showMode("git", false, true);
   if (!app.sidebarOpen) toggleSidebar();
-}
-export function setScopeFollow(on: boolean) {
-  app.scopeFollow = on;
-  store.set("scopeFollow", String(on));
 }
 
 const under = (p: string, root: string) => p === root || p.startsWith(root + "/");
@@ -99,8 +93,9 @@ const tabPath = (t: L.Tab) => (t.kind === "term" ? t.cwd : t.kind === "web" ? ""
 /** Folder a tab belongs to ("" for an unsaved note or a web page). A terminal's follows its shell's `cd`. */
 export const tabOwner = (t: L.Tab) => (tabPath(t) ? ownerOf(tabPath(t), t.kind === "term") : "");
 /** Folder whose checkout (worktree / branch) a tab shows: a terminal's own directory, as an agent may have moved into
- * a worktree nested in the opened folder (e.g. .claude/worktrees/x); else the folder it belongs to. */
-export const repoKey = (t: L.Tab) => (t.kind === "term" ? t.cwd : tabOwner(t));
+ * a worktree nested in the opened folder (e.g. .claude/worktrees/x); a file's own folder, as the workspace folder may
+ * hold several repos; else the folder it belongs to. */
+export const repoKey = (t: L.Tab) => (t.kind === "term" ? t.cwd : t.kind === "file" || t.kind === "diff" ? t.path.slice(0, t.path.lastIndexOf("/")) || tabOwner(t) : tabOwner(t));
 /** Folder a tab belongs to, or "" when it's in the current workspace. */
 export function foreignOwner(t: L.Tab) {
   const p = tabPath(t);
@@ -140,16 +135,14 @@ export function refreshRepoIfStale(folder: string, ms: number) {
 }
 
 /** Every tab of the workspace, minimized ones included. */
-export const allTabs = () => [...L.panes(app.root).flatMap((p) => p.tabs), ...app.minimized.map((m) => m.tab)];
+export const allTabs = () => app.board.items;
+/** Tabs on screen now (not minimized; in Focus, only the focused one). */
+export const onScreen = () => L.visible(app.board, app.focused);
 
-export function focusedPane(): L.Pane {
-  const all = L.panes(app.root);
-  return all.find((p) => p.id === app.focused) ?? all[0];
-}
-
+/** The focused pane's tab (or the first one on screen). */
 export function activeTab(): L.Tab | undefined {
-  const p = focusedPane();
-  return p.tabs[p.active];
+  const v = onScreen();
+  return v.find((t) => t.id === app.focused) ?? v[0];
 }
 
 export function toggleSidebar() {
@@ -200,8 +193,13 @@ export function toggleFleet() {
   if (!app.sidebarOpen) toggleSidebar();
 }
 
-/** Share the workspace's space evenly between its panes. */
-export const arrangePanes = () => L.equalize(app.root);
+/** Lay the panes out with `preset` (Main + stack: the focused one becomes the main one). */
+export function setPreset(preset: L.Preset) {
+  app.board.preset = preset;
+  if (preset !== "main") return;
+  const i = app.board.items.findIndex((t) => t.id === app.focused);
+  if (i > 0) app.board.items.unshift(...app.board.items.splice(i, 1));
+}
 
 const term = (): L.Tab => ({ id: L.uid(), kind: "term", cwd: scopeDir() });
 
@@ -224,134 +222,106 @@ export function openWorkspace(path: string) {
   app.selectedDir = path;
   app.creating = null;
   app.selectedPath = "";
-  if (!app.minimized.length && !L.panes(app.root).some((p) => p.tabs.length)) app.root = L.rootWith(L.pane([term()]));
-  if (!L.panes(app.root).some((p) => p.id === app.focused)) app.focused = L.panes(app.root)[0].id;
+  if (!app.board.items.length) app.board.items.push(term());
+  fixFocus();
 }
 
-export function newTerminal() {
+/** Put `t` in a pane of its own after the focused one (or after `after`), and focus it. */
+function add(t: L.Tab, after = app.focused) {
   closeViews();
-  const p = focusedPane();
-  p.tabs.push(term());
-  p.active = p.tabs.length - 1;
+  L.insertAfter(app.board, t, after);
+  app.focused = t.id;
 }
 
-/** Untitled editor tab (path ""); ⌘S asks where to save it. */
-export function newNote() {
-  closeViews();
-  const p = focusedPane();
-  p.tabs.push({ id: L.uid(), kind: "file", path: "" });
-  p.active = p.tabs.length - 1;
-}
+/** A terminal after the focused pane: in `cwd`, else where Source Control is (the focused pane's repo). */
+export const newTerminal = (cwd = scopeDir()) => add({ id: L.uid(), kind: "term", cwd });
 
-/** Browser tab in the focused pane, or right after tab `after` in its pane. No `url`: its address bar waits for one.
+/** Untitled editor (path ""); ⌘S asks where to save it. */
+export const newNote = () => add({ id: L.uid(), kind: "file", path: "" });
+
+/** Browser pane after the focused one, or after `after`. No `url`: its address bar waits for one.
  * One opened from another (a link to a new window) shares its project: a sign-in popup must see its cookies. */
 export function openBrowser(url = "", after?: string) {
-  closeViews();
-  const at = after ? L.findTab(app.root, after) : null;
-  const p = at?.pane ?? focusedPane();
-  const from = at?.pane.tabs[at.index];
+  const from = after ? L.findTab(app.board, after) : undefined;
   const t: L.Tab = { id: L.uid(), kind: "web", url, ...(from?.kind === "web" && from.project !== undefined ? { project: from.project } : {}) };
-  p.tabs.splice(at ? at.index + 1 : p.tabs.length, 0, t);
-  p.active = p.tabs.indexOf(t);
-  app.focused = p.id;
+  add(t, from ? after : app.focused);
   if (!url) setTimeout(() => focusAddress(t.id)); // once it's mounted
 }
 
-/** Browser tab in a new pane to the right of tab `beside`'s (a link opened from a terminal). */
+/** Browser pane next to tab `beside`'s (a link opened from a terminal), with its folder's logins. */
 export function openBrowserBeside(url: string, beside: string) {
-  const at = L.findTab(app.root, beside);
+  const at = L.findTab(app.board, beside);
   if (!at) return openBrowser(url);
-  closeViews();
-  app.focused = L.split(app.root, at.pane.id, "row", { id: L.uid(), kind: "web", url, folder: tabOwner(at.pane.tabs[at.index]) || undefined }).id;
+  add({ id: L.uid(), kind: "web", url, folder: tabOwner(at) || undefined }, beside);
 }
 
-/** A database's tab: brought up if one is open for it, else opened in the focused pane. */
+/** A database's pane: brought up if one is open for it, else a new one. */
 export function openDb(target: L.DbTarget, name: string) {
-  closeViews();
   const same = (t: L.DbTarget) => t.engine === target.engine && t.host === target.host && t.port === target.port && t.container === target.container && t.file === target.file;
-  const existing = L.panes(app.root).flatMap((p) => p.tabs).find((t) => t.kind === "db" && same(t.target));
+  const existing = app.board.items.find((t) => t.kind === "db" && same(t.target));
   if (existing) return activate(existing.id);
-  const p = focusedPane();
-  p.tabs.push({ id: L.uid(), kind: "db", name, target });
-  p.active = p.tabs.length - 1;
-  app.focused = p.id;
+  add({ id: L.uid(), kind: "db", name, target });
 }
 
-/** New terminal tab that runs `command` once its shell starts: in the focused pane, or the rightmost one. Returns its id. */
-export function runInTerminal(cwd: string, command: string, where: "focused" | "rightmost" = "focused") {
-  closeViews();
-  const p = where === "rightmost" ? L.rightmost(app.root) : focusedPane();
+/** New terminal that runs `command` once its shell starts, after the focused pane. Returns its id. */
+export function runInTerminal(cwd: string, command: string) {
   const t: L.Tab = { id: L.uid(), kind: "term", cwd };
   queueInput(t.id, command + "\r");
-  p.tabs.push(t);
-  p.active = p.tabs.length - 1;
-  app.focused = p.id;
+  add(t);
   return t.id;
 }
 
-export function splitFocused(dir: "row" | "col") {
+// Files and diffs share a viewer: opening one replaces what the last one on screen shows (unless it has unsaved edits),
+// so clicking through the tree or Source Control doesn't pile up panes. A new viewer goes after `after`.
+const viewing = (t: L.Tab) => (t.kind === "file" && !!t.path && !app.dirty[t.id]) || t.kind === "diff";
+function view(t: L.Tab, after = app.focused) {
+  const on = onScreen();
+  const v = on.find((x) => x.id === app.focused && viewing(x)) ?? on.findLast(viewing);
+  if (!v) return add(t, after);
   closeViews();
-  app.focused = L.split(app.root, focusedPane().id, dir, term()).id;
+  const i = app.board.items.indexOf(v);
+  app.board.items[i] = t;
+  dispose(v);
+  app.focused = t.id;
 }
 
 export function openFile(path: string) {
-  closeViews();
-  const existing = L.panes(app.root).flatMap((p) => p.tabs).find((t) => t.kind === "file" && t.path === path);
+  const existing = app.board.items.find((t) => t.kind === "file" && t.path === path);
   if (existing) {
     if (existing.kind === "file" && isDrawing(path)) existing.preview = true; // a drawing opens as one, not its JSON
     return activate(existing.id);
   }
-  const p = focusedPane();
-  p.tabs.push({ id: L.uid(), kind: "file", path, preview: hasPreview(path) });
-  p.active = p.tabs.length - 1;
+  view({ id: L.uid(), kind: "file", path, preview: hasPreview(path) });
 }
 
-/** A file linked in tab `beside`'s output (a terminal), shown so the terminal stays in view: in another pane (the
- * rightmost, else the last one that isn't the terminal's), or a new one to the terminal's right. A tab already open
- * for it is brought up where it is, unless that's behind the terminal: then it moves over the same way. `source`:
- * show its text, not a preview (it was linked at a line). Returns its tab's id. */
+/** A file linked in tab `beside`'s output (a terminal), shown so the terminal stays in view: in the viewer, or a new
+ * pane next to the terminal. `source`: show its text, not a preview (it was linked at a line). Returns its tab's id. */
 export function openFileBeside(path: string, beside: string, source = false): string {
-  closeViews();
-  const at = L.findTab(app.root, beside);
-  const right = L.rightmost(app.root);
-  const other = !at ? focusedPane() : right !== at.pane ? right : L.panes(app.root).findLast((p) => p !== at.pane);
-  const existing = L.panes(app.root).flatMap((p) => p.tabs).find((t) => t.kind === "file" && t.path === path);
+  const existing = app.board.items.find((t) => t.kind === "file" && t.path === path);
   if (existing?.kind === "file") {
     if (source && !isDrawing(path)) existing.preview = false;
-    if (at && at.pane.tabs.includes(existing)) {
-      if (other) L.moveTab(app.root, existing.id, other.id, other.tabs.length);
-      else L.dockTab(app.root, existing.id, at.pane.id, "right");
-      at.pane.active = at.pane.tabs.findIndex((t) => t.id === beside);
-    }
     activate(existing.id);
     return existing.id;
   }
   const t: L.Tab = { id: L.uid(), kind: "file", path, preview: !source || isDrawing(path) ? hasPreview(path) : false };
-  if (other) {
-    other.tabs.push(t);
-    other.active = other.tabs.length - 1;
-    app.focused = other.id;
-  } else app.focused = L.split(app.root, at!.pane.id, "row", t).id;
+  view(t, L.findTab(app.board, beside) ? beside : app.focused);
   return t.id;
 }
 
-/** Diff tab: staged = index vs HEAD, else working tree vs index; with `ref`, that commit's change; with `base` = `ref`,
+/** Diff: staged = index vs HEAD, else working tree vs index; with `ref`, that commit's change; with `base` = `ref`,
  * the file as it is at `ref` (read-only, nothing to compare). `root`: the checkout git runs in, for a file that only
  * exists on `ref` (its folder may not be on disk). */
 export function openDiff(path: string, staged: boolean, orig?: string, ref?: string, base?: string, root?: string) {
-  closeViews();
-  const existing = L.panes(app.root).flatMap((p) => p.tabs).find((t) => t.kind === "diff" && t.path === path && t.staged === staged && t.ref === ref && t.base === base && t.root === root);
+  const existing = app.board.items.find((t) => t.kind === "diff" && t.path === path && t.staged === staged && t.ref === ref && t.base === base && t.root === root);
   if (existing) return activate(existing.id);
-  const p = focusedPane();
-  p.tabs.push({ id: L.uid(), kind: "diff", path, staged, orig, ref, base, root });
-  p.active = p.tabs.length - 1;
+  view({ id: L.uid(), kind: "diff", path, staged, orig, ref, base, root });
 }
 
+/** Bring up a tab: back from the status bar if minimized, and focused. */
 export function activate(tabId: string) {
-  const f = L.findTab(app.root, tabId);
-  if (!f) return;
-  f.pane.active = f.index;
-  app.focused = f.pane.id;
+  if (!L.findTab(app.board, tabId)) return;
+  L.restore(app.board, tabId);
+  app.focused = tabId;
 }
 
 /** Closing `t` loses work: unsaved edits, or a terminal's agent (closing ends the shell). Ask first. */
@@ -365,38 +335,28 @@ async function okToClose(t: L.Tab) {
 }
 
 export async function closeTab(tabId: string) {
-  const mi = app.minimized.findIndex((m) => m.tab.id === tabId);
-  if (mi >= 0) {
-    if (!(await okToClose(app.minimized[mi].tab))) return;
-    const i = app.minimized.findIndex((m) => m.tab.id === tabId); // may have moved while asking
-    if (i >= 0) dispose(app.minimized.splice(i, 1)[0].tab);
-    return;
-  }
-  const t = L.findTab(app.root, tabId)?.pane.tabs.find((t) => t.id === tabId);
+  const t = L.findTab(app.board, tabId);
   if (!t || !(await okToClose(t))) return;
-  if (!L.findTab(app.root, tabId)) return; // closed some other way while asking
+  if (!L.findTab(app.board, tabId)) return; // closed some other way while asking
   dispose(t);
-  L.closeTab(app.root, tabId);
+  const next = L.remove(app.board, tabId);
+  if (app.focused === tabId) app.focused = next;
   fixFocus();
 }
 
-const fixFocus = () => L.panes(app.root).some((p) => p.id === app.focused) || (app.focused = L.panes(app.root)[0].id);
+const fixFocus = () => L.findTab(app.board, app.focused) || (app.focused = onScreen()[0]?.id ?? "");
 
-/** Park a tab in the status bar; its shell keeps running. */
+/** Park a pane in the status bar; its shell keeps running. */
 export function minimizeTab(tabId: string) {
-  const m = L.minimize(app.root, tabId);
-  if (!m) return;
-  app.minimized.push(m);
+  const next = L.minimize(app.board, tabId);
+  if (app.focused === tabId) app.focused = next;
   fixFocus();
 }
 
-/** Put a minimized tab back where it was (or as near as the layout now allows) and focus it. */
+/** Put a minimized pane back where it was in the order, and focus it. */
 export function restoreTab(tabId: string) {
-  const i = app.minimized.findIndex((m) => m.tab.id === tabId);
-  if (i < 0) return;
   closeViews();
-  const [m] = app.minimized.splice(i, 1);
-  app.focused = L.restore(app.root, m).id;
+  activate(tabId);
 }
 
 /** Drop a tab's view; `kill = false` leaves a terminal's shell or a page running (its workspace moved or was closed). */
@@ -413,7 +373,7 @@ const parent = (path: string) => path.slice(0, path.lastIndexOf("/"));
 const fail = (e: unknown) => message(String(e), { kind: "error" });
 
 export function startCreate(kind: "file" | "dir") {
-  const dir = app.selectedDir || scopeDir();
+  const dir = app.selectedDir || app.workspace;
   app.expanded[dir] = true;
   app.creating = { dir, kind };
 }
@@ -451,7 +411,7 @@ async function doMove(from: string, to: string) {
     fail(e);
     return false;
   }
-  L.movePath(app.root, from, to);
+  L.movePath(app.board, from, to);
   if (app.expanded[from]) app.expanded[to] = true;
   if (under(app.selectedDir, from)) app.selectedDir = parent(to);
   if (under(app.selectedPath, from)) app.selectedPath = to;
@@ -473,7 +433,7 @@ export async function moveInto(from: string, dir: string) {
  * Returns the held path; "" if done but not undoable (went to system Trash, or failed); null if the user cancelled.
  */
 async function softDelete(path: string): Promise<string | null> {
-  const tabsUnder = () => L.panes(app.root).flatMap((p) => p.tabs).filter((t) => t.kind === "file" && under(t.path, path));
+  const tabsUnder = () => app.board.items.filter((t) => t.kind === "file" && under(t.path, path));
   for (const t of tabsUnder()) await closeTab(t.id);
   if (tabsUnder().length) return null;
   let held: string | null;
@@ -592,7 +552,7 @@ export const copyText = (text: string) => navigator.clipboard.writeText(text).th
 
 export async function deleteSelected() {
   const path = app.selectedPath;
-  if (!path || path === scopeDir()) return;
+  if (!path || path === app.workspace) return;
   const held = await softDelete(path);
   if (held) record({ kind: "delete", path, held });
 }

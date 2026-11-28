@@ -135,8 +135,7 @@
 
   /** The files `paths` in tab `tabId`'s output name: relative ones are in its shell's folder, or else the workspace's. */
   function filesIn(tabId: string, paths: string[]) {
-    const f = L.findTab(app.root, tabId);
-    const t = f?.pane.tabs[f.index];
+    const t = L.findTab(app.board, tabId);
     const bases = [t?.kind === "term" ? t.cwd : "", app.workspace].filter(Boolean);
     return invoke<(string | null)[]>("existing_files", { bases, paths });
   }
@@ -199,8 +198,7 @@
       .then(async (spawned) => {
         e.ready = true;
         // A fresh shell for a tab that had an agent running: start it again.
-        const tab = L.findTab(app.root, id);
-        const t = tab ? tab.pane.tabs[tab.index] : own; // a tab of another workspace, opened beside the War Table
+        const t = L.findTab(app.board, id) ?? own; // or a tab of another workspace, opened beside the War Table
         const agent = spawned && !pending.has(id) && t && (await relaunchCommand(t));
         const data = pending.get(id) ?? (agent ? agent + "\r" : "");
         if (data) pending.delete(id), write(data);

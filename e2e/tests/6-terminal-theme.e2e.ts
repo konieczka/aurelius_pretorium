@@ -47,14 +47,10 @@ const openedDark = (browser: Browser) =>
   );
 
 async function openTerminal(browser: Browser, screen: Screen, first = true) {
-  if (first) await expect(screen.getByText("⌘T new terminal")).toBeVisible();
-  const bar = await browser.evaluate(() => {
-    const r = document.querySelector(".pane .bar")!.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  });
-  await browser.mouse.move(bar.x, bar.y);
-  await screen.getByRole("button", "New terminal (⌘T)").tap();
-  await expect(browser.locator(".xterm-screen")).toBeVisible();
+  if (first) await expect(screen.getByText("Nothing open here")).toBeVisible();
+  await screen.getByRole("button", "Create").tap();
+  await screen.getByRole("menuitem", /New terminal/).tap();
+  await expect(browser.locator(".xterm-screen").first()).toBeVisible();
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 300));
@@ -96,11 +92,11 @@ test("a program can tell the terminal does theme reports", async ({ app, screen,
   expect(await answers(browser, "\x1b[?2031;")).toEqual(["\x1b[?2031;2$y", "\x1b[?2031;1$y"]);
 });
 
-test("a terminal in a tab behind another answers with the theme's background", async ({ app, screen, browser }) => {
+test("a terminal that isn't the focused pane answers with the theme's background", async ({ app, screen, browser }) => {
   await browser.emulateMedia({ colorScheme: "light" });
   await app.open("/e2e");
   await openTerminal(browser, screen);
-  await openTerminal(browser, screen, false); // the first one's tab is now behind it
+  await openTerminal(browser, screen, false); // the second one has the focus now
 
   // Claude Code, on a theme report, asks the background (OSC 11) to pick its colours from.
   await browser.emulateMedia({ colorScheme: "dark" });

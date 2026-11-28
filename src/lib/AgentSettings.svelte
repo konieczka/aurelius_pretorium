@@ -2,7 +2,6 @@
   import { FileCode, Lock, RefreshCw, RotateCcw, TriangleAlert, X } from "@lucide/svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import ConfigDoc from "./ConfigDoc.svelte";
-  import * as L from "./layout";
   import { app } from "./state.svelte";
   import { agentProvider } from "./agents.svelte";
   import { agents, closeAgents, loadAgents, setValue } from "./agentsView.svelte";
@@ -31,7 +30,7 @@
   /** Terminal tabs running each agent right now: they keep the settings they started with. */
   const running = $derived.by(() => {
     const n: Partial<Record<Provider, number>> = {};
-    for (const t of L.panes(app.root).flatMap((p) => p.tabs)) {
+    for (const t of app.board.items) {
       const p = t.kind === "term" && t.agent ? agentProvider[t.agent] : undefined;
       if (p) n[p] = (n[p] ?? 0) + 1;
     }

@@ -262,6 +262,12 @@ pub async fn task_set_state(app: AppHandle, id: i64, state: String) -> Res<store
     change(app, move |f| f.db(|c| store::task_set_state(c, id, &state, now_ms()))).await
 }
 
+/// A worktree of its own for an agent started outside the Forum (see gitops::agent_worktree): {path, branch}.
+#[tauri::command]
+pub async fn agent_worktree(repo: String, name: String) -> Res<serde_json::Value> {
+    crate::blocking(move || gitops::agent_worktree(&repo, &name).map(|(path, branch)| serde_json::json!({ "path": path, "branch": branch }))).await
+}
+
 #[tauri::command]
 pub async fn run_start(app: AppHandle, req: StartRun) -> Res<Started> {
     change(app, move |f| f.start_run(req, now_ms())).await

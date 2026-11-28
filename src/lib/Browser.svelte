@@ -92,8 +92,7 @@
   // Clicking into a page takes the keyboard from this one: the page's pane becomes the focused one.
   window.addEventListener("blur", () =>
     invoke<string | null>("web_focused").then((id) => {
-      const f = id && L.findTab(app.root, id);
-      if (f) app.focused = f.pane.id;
+      if (id && L.findTab(app.board, id)) app.focused = id;
     }),
   );
 </script>
@@ -105,7 +104,9 @@
   import { hostOf, toUrl } from "./web";
   import { untrack } from "svelte";
 
-  let { tab }: { tab: WebTab } = $props();
+  import type { Snippet } from "svelte";
+  // lead / trail: the pane's own controls (drag grip; minimize, close), at the ends of the toolbar, which is the pane's header
+  let { tab, lead, trail }: { tab: WebTab; lead?: Snippet; trail?: Snippet } = $props();
   const id = untrack(() => tab.id); // the pane remounts this for another tab
 
   let view: HTMLDivElement;
@@ -153,7 +154,7 @@
     /** Show, place or hide the view where the body is now. True if that changed. */
     function place() {
       const r = view.getBoundingClientRect();
-      const shown = !!tab.url && !error && r.width > 0 && r.height > 0 && !app.dragging && !picking();
+      const shown = !!tab.url && !error && r.width > 0 && r.height > 0 && !app.dragging && !app.floating && !picking();
       const z = zoomLevel(); // CSS px × zoom = the window's logical px
       // Until the view exists a new address has to reach it too
       const key = shown ? [r.left, r.top, r.width, r.height, z, created ? "" : tab.url].join() : "";
@@ -187,7 +188,7 @@
   });
   // What else decides whether it's shown, and where
   $effect(() => {
-    void [tab.url, error, app.dragging, picking()];
+    void [tab.url, error, app.dragging, app.floating, picking()];
     kick();
   });
 
@@ -235,6 +236,7 @@
 
 <div class="browser">
   <div class="toolbar">
+    {@render lead?.()}
     <button class="icon-btn" onclick={() => browserGo(id, -1)} disabled={!tab.url || nav[id]?.back === false} title="Back (⌘[)"><ArrowLeft size={14} strokeWidth={1.5} /></button>
     <button class="icon-btn" onclick={() => browserGo(id, 1)} disabled={!tab.url || nav[id]?.forward === false} title="Forward (⌘])"><ArrowRight size={14} strokeWidth={1.5} /></button>
     <button class="icon-btn" onclick={reload} disabled={!tab.url} title={loading[id] ? "Stop" : "Reload (⌘R)"}>
@@ -257,6 +259,7 @@
       <button class="icon-btn" class:on={showLogins} onclick={() => (showLogins = !showLogins)} title="Saved logins"><KeyRound size={13} strokeWidth={1.5} /></button>
     {/if}
     <button class="icon-btn" onclick={() => invoke("open_url", { url: tab.url }).catch(() => {})} disabled={!/^https?:/.test(tab.url)} title="Open in your browser"><ExternalLink size={13} strokeWidth={1.5} /></button>
+    {@render trail?.()}
   </div>
   <!-- Strips under the toolbar, not over the page: the page is a native view, above anything of ours in its place -->
   {#if asks[id]}
@@ -306,9 +309,10 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    height: 34px;
+    height: 38px;
     flex: none;
-    padding: 0 8px;
+    padding: 0 6px 0 4px;
+    background: var(--slab-head);
     border-bottom: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
   }
   .toolbar > .icon-btn {

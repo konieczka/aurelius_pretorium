@@ -231,6 +231,23 @@ pub fn ensure_worktree(repo: &str, branch: &str, path: &str, base: &str) -> Res<
     Ok(path.to_string())
 }
 
+/// A fresh worktree for an agent started from the + button with "its own worktree": branch agent/<name> off what `repo`
+/// has checked out now, in a folder beside the main checkout like the Forum's. A name already taken gets a number.
+/// Returns (path, branch).
+pub fn agent_worktree(repo: &str, name: &str) -> Res<(String, String)> {
+    let base = slug(name);
+    for n in 1..100 {
+        let name = if n == 1 { base.clone() } else { format!("{base}-{n}") };
+        let (branch, path) = (format!("agent/{name}"), format!("{repo}-agent-{name}"));
+        if branch_exists(repo, &branch) || Path::new(&path).exists() {
+            continue;
+        }
+        git_sync(repo, &strs(&["worktree", "add", "-b", &branch, &path, "HEAD"]))?;
+        return Ok((path, branch));
+    }
+    Err(format!("Every agent/{base}… name is taken in {repo}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +295,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn an_agent_gets_a_worktree_of_its_own_and_a_taken_name_gets_a_number() {
+        let r = Repo::new();
+        let (path, branch) = agent_worktree(&r.main, "Claude 3fa2").unwrap();
+        assert_eq!((path.as_str(), branch.as_str()), (format!("{}-agent-claude-3fa2", r.main).as_str(), "agent/claude-3fa2"));
+        assert_eq!(run_in(&path, &["branch", "--show-current"]), "agent/claude-3fa2");
+        let (path2, branch2) = agent_worktree(&r.main, "Claude 3fa2").unwrap();
+        assert_eq!(branch2, "agent/claude-3fa2-2");
+        assert!(Path::new(&path2).is_dir());
+        let _ = std::fs::remove_dir_all(&path);
+        let _ = std::fs::remove_dir_all(&path2);
     }
 
     #[test]

@@ -153,7 +153,7 @@ test("from the side terminal, an agent opens in its own workspace", async ({ app
   await screen.getByRole("button", "Open in its workspace").tap();
   await expect(browser.locator(".war")).toBeHidden();
   await expect(screen.getByRole("tab", /^Two/)).toHaveAttribute("aria-selected", "true");
-  await expect(browser.locator(".pane .where")).toContainText("quarry"); // its pane shows the agent's folder
+  await expect(browser.locator(".pane header")).toContainText("quarry"); // its pane header shows the agent's folder
   await expect(browser.locator(".pane .term .term-host")).toBeVisible();
 });
 

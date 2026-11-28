@@ -29,15 +29,11 @@ async function pointAt(browser: Browser, col: number, row: number, click = false
   if (click) await browser.mouse.down(), await browser.mouse.up();
 }
 
-/** A new terminal from the pane's bar (its buttons show while the pointer is over it). */
+/** A new terminal from the + on the panes' edge. */
 async function openTerminal(browser: Browser, screen: Screen) {
-  await expect(screen.getByText("⌘T new terminal")).toBeVisible(); // the empty pane's hint
-  const bar = await browser.evaluate(() => {
-    const r = document.querySelector(".pane .bar")!.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  });
-  await browser.mouse.move(bar.x, bar.y);
-  await screen.getByRole("button", "New terminal (⌘T)").tap();
+  await expect(screen.getByText("Nothing open here")).toBeVisible(); // the empty workspace's hint
+  await screen.getByRole("button", "Create").tap();
+  await screen.getByRole("menuitem", /New terminal/).tap();
   await expect(browser.locator(".xterm-screen")).toBeVisible();
 }
 
@@ -50,7 +46,7 @@ const OUTPUT = [
   "error[E0308]: src/orders.ts:3:14 expected number",
 ].join("\r\n");
 
-test("a file the terminal names opens in a tab beside it", async ({ app, screen, browser }) => {
+test("a file the terminal names opens in a pane beside it", async ({ app, screen, browser }) => {
   await app.open("/e2e");
   await openTerminal(browser, screen);
   await print(browser, OUTPUT);

@@ -1,6 +1,7 @@
 <script module lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { app } from "./state.svelte";
+  import { app, onScreen } from "./state.svelte";
+  import { shells } from "./agents.svelte";
 
   export type Listener = { pid: number; ports: number[]; name: string; args: string; cwd: string; root: string; kind: "project" | "service" | "system"; tab: string | null };
   export type Container = { id: string; name: string; image: string; state: string; status: string; ports: { host: number; inner: number }[]; project: string; service: string; root: string; dir: string };
@@ -41,13 +42,15 @@
     }
   }
 
-  /** Keeps the scan fresh: every 3s while the Servers mode is up, every 15s otherwise (its badge). ponytail: polling. */
+  /** Keeps the scan fresh: every 3s while the Servers mode is up or a terminal on screen runs something (its header
+   * shows the ports), every 15s otherwise (the badge). ponytail: polling. */
   export function watchInfra() {
     refreshInfra();
     let ticks = 0;
     const t = setInterval(() => {
       ticks++;
-      if (document.hasFocus() && ((app.sidebar === "infra" && app.sidebarOpen) || ticks % 5 === 0)) refreshInfra(false);
+      const serving = onScreen().some((t) => shells.all[t.id]?.job);
+      if (document.hasFocus() && ((app.sidebar === "infra" && app.sidebarOpen) || serving || ticks % 5 === 0)) refreshInfra(false);
     }, 3000);
     const back = () => refreshInfra();
     window.addEventListener("focus", back);
@@ -140,7 +143,7 @@
   const recipeDetail = (r: Recipe) => [rel(r.dir), r.command].filter(Boolean).join(" · ");
 
   function start(r: Recipe) {
-    launched[key(r)] = { tab: runInTerminal(r.dir, r.command, "rightmost"), at: Date.now() };
+    launched[key(r)] = { tab: runInTerminal(r.dir, r.command), at: Date.now() };
   }
   async function startMore() {
     const v = await pick("Start a dev server", starts.more.map((r) => ({ label: r.name, detail: recipeDetail(r), value: key(r) })));

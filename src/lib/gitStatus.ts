@@ -89,3 +89,10 @@ export function decoFor(d: TreeDeco, root: string, path: string, isDir: boolean)
   const mark = own ? d.marks.get(own) : isDir ? d.dirs.get(path) : undefined;
   return { mark, ignored };
 }
+
+/** The deepest of `roots` that `path` is in (a repo nested in another repo's folder wins), or undefined. */
+export function deepestRoot<T extends { root: string }>(roots: T[], path: string): T | undefined {
+  let best: T | undefined;
+  for (const r of roots) if ((path === r.root || path.startsWith(r.root + "/")) && (!best || r.root.length > best.root.length)) best = r;
+  return best;
+}

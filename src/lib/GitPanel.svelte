@@ -96,7 +96,7 @@
 
   /** Checkout of each folder that has open tabs (pane headers). */
   async function refreshBranches() {
-    const owners = new Set(L.panes(app.root).flatMap((p) => p.tabs).map(repoKey).filter(Boolean));
+    const owners = new Set(app.board.items.map(repoKey).filter(Boolean));
     await Promise.all([...owners].map(refreshRepo));
   }
 

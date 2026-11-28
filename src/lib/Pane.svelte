@@ -5,6 +5,8 @@
   import type { Tab } from "./layout";
   import { hostOf } from "./web";
 
+  let lifted = $state(""); // the pane being dragged onto another (shared by all panes)
+
   export const tabLabel = (t: Tab) =>
     t.kind === "file" ? t.path.split("/").pop() || "Untitled" :
     t.kind === "web" ? t.title || (t.url ? hostOf(t.url) : "New Tab") :
@@ -15,223 +17,172 @@
 
 <script lang="ts">
   import { popupMenu, sep } from "./contextMenu";
-  import { Columns2, Database, Eye, Folder, FolderGit2, GitBranch, GitCompare, GitFork, Globe, NotebookPen, Pencil, Rows2, SquareTerminal, TextWrap, X } from "@lucide/svelte";
-  import type { Pane } from "./layout";
-  import { dockTab, moveTab, type Side } from "./layout";
-  import { closeTab, foreignOwner, minimizeTab, newNote, newTerminal, openBrowser, refreshRepo, repoKey, splitFocused, tabOwner } from "./state.svelte";
+  import { Database, Eye, Folder, GitBranch, GitCompare, GitFork, GripVertical, Minus, NotebookPen, Pencil, Square, SquareTerminal, TextWrap, X } from "@lucide/svelte";
+  import * as L from "./layout";
+  import { activate, closeTab, foreignOwner, minimizeTab, refreshRepo, repoKey, tabOwner } from "./state.svelte";
   import { moveTabTo, ws } from "./workspaces.svelte";
   import Terminal from "./Terminal.svelte";
   import Editor from "./Editor.svelte";
   import Diff from "./Diff.svelte";
   import Media from "./Media.svelte";
-  import Browser, { icons } from "./Browser.svelte";
+  import Browser from "./Browser.svelte";
   import DbView from "./db/DbView.svelte";
   import { describe } from "./db/db";
   import { hasPreview, mediaKind } from "./media";
   import ProviderIcon from "./ProviderIcon.svelte";
-  import { activity } from "./agents.svelte";
+  import { activity, diffs, shells } from "./agents.svelte";
+  import { infra } from "./Infra.svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  import { cleanTitle, fmtSpan, statusOf } from "./fleet";
+  import { colorOf } from "./repos.svelte";
 
-  let { pane = $bindable() }: { pane: Pane } = $props();
-  const tab = $derived(pane.tabs[pane.active]);
+  let { tab }: { tab: Tab } = $props();
 
-  let renaming = $state(""); // tab id with the name input
-  function finishRename(t: Tab, value: string) {
-    if (renaming !== t.id) return; // Enter, then the blur from unmounting
-    renaming = "";
-    if (t.kind === "term") t.name = value.trim() || undefined; // empty = back to the automatic name
+  let renaming = $state(false);
+  function finishRename(value: string) {
+    if (!renaming) return; // Enter, then the blur from unmounting
+    renaming = false;
+    if (tab.kind === "term") tab.name = value.trim() || undefined; // empty = back to the automatic name
   }
   const focusInput = (el: HTMLInputElement) => (el.focus(), el.select());
 
-  /** Right-click on a terminal tab. */
-  async function tabMenu(e: MouseEvent, t: Tab) {
-    if (t.kind !== "term") return;
+  /** Right-click on the header. */
+  async function menu(e: MouseEvent) {
     e.preventDefault();
     const others = ws.all.filter((m) => m.id !== ws.active);
     await popupMenu([
-      { text: "Rename…", action: () => (renaming = t.id) },
-      {
-        text: "Move to Workspace",
-        items: [
-          ...others.map((m) => ({ text: m.name, action: () => moveTabTo(t.id, m.id) })),
-          ...(others.length ? [sep] : []),
-          { text: "New Workspace", action: () => moveTabTo(t.id, "") },
-        ],
-      },
-      { text: "Minimize", action: () => minimizeTab(t.id) },
+      ...(tab.kind === "term"
+        ? [
+            { text: "Rename…", action: () => (renaming = true) },
+            {
+              text: "Move to Workspace",
+              items: [
+                ...others.map((m) => ({ text: m.name, action: () => moveTabTo(tab.id, m.id) })),
+                ...(others.length ? [sep] : []),
+                { text: "New Workspace", action: () => moveTabTo(tab.id, "") },
+              ],
+            },
+          ]
+        : []),
+      { text: "Minimize", action: () => minimizeTab(tab.id) },
       sep,
-      { text: "Close", action: () => closeTab(t.id) },
+      { text: "Close", action: () => closeTab(tab.id) },
     ]);
   }
 
-  // Header above the content: which project / worktree / branch this tab belongs to, and where in it.
+  // Where the pane's content is: which repo / worktree / branch, and where in it.
   const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);
-  const owner = $derived(tab ? tabOwner(tab) : "");
-  const key = $derived(tab ? repoKey(tab) : "");
+  const owner = $derived(tabOwner(tab));
+  const key = $derived(repoKey(tab));
   const repo = $derived(app.repos[key]);
+  const color = $derived(colorOf(repo));
   $effect(() => {
     if (key) refreshRepo(key); // moved: not the branch from the last look here, nor wait for the next git poll
   });
   const where = $derived.by(() => {
-    if (!tab || !owner) return null;
+    if (!owner || tab.kind === "web") return null; // a page has its own address bar
     const root = repo?.root || owner;
     const project = base(repo?.main || root);
     // Worktrees made here are named <main>-<branch>; the prefix just repeats the project
     const wt = !repo?.main ? "" : base(root).startsWith(project + "-") ? base(root).slice(project.length + 1) : base(root);
-    if (tab.kind === "web") return null; // no folder: the page has its own address bar
     const full = tab.kind === "term" ? tab.cwd : tab.kind === "db" ? tab.target.root : tab.path;
     const rel = full.startsWith(root + "/") ? full.slice(root.length + 1) : full === root ? "" : full;
     const branch = repo?.branch ?? "";
     return { project, wt: wt && wt === branch ? "worktree" : wt, branch, git: !!repo?.root, rel: tab.kind === "term" ? rel : rel.slice(0, rel.lastIndexOf("/") + 1), foreign: !!foreignOwner(tab) };
   });
 
-  function drop(ev: DragEvent, index: number) {
-    const id = ev.dataTransfer?.getData("text/x-tab");
-    if (!id) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    app.dragging = false;
-    moveTab(app.root, id, pane.id, index);
-    app.focused = pane.id;
-  }
-
-  // Drop zone under the cursor: outer 25% of each edge docks there, the middle joins this pane.
-  let zone = $state<Side | "center" | null>(null);
-  function over(ev: DragEvent) {
-    ev.preventDefault();
-    const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-    const x = (ev.clientX - r.left) / r.width, y = (ev.clientY - r.top) / r.height;
-    const d = { left: x, right: 1 - x, top: y, bottom: 1 - y };
-    const [side, dist] = Object.entries(d).sort((a, b) => a[1] - b[1])[0];
-    zone = dist < 0.25 ? (side as Side) : "center";
-  }
-  function dropBody(ev: DragEvent) {
-    const id = ev.dataTransfer?.getData("text/x-tab");
-    const z = zone;
-    zone = null;
-    app.dragging = false;
-    if (!id || !z) return;
-    ev.preventDefault();
-    if (z === "center") moveTab(app.root, id, pane.id, pane.tabs.length);
-    else {
-      const fresh = dockTab(app.root, id, pane.id, z);
-      if (fresh) app.focused = fresh.id;
-    }
-  }
-
-  // Too many tabs to fit: the strip scrolls sideways. A plain mouse wheel scrolls it too, and the active tab is kept in view.
-  let strip = $state<HTMLElement>();
-  let overflowing = $state(false);
-  $effect(() => {
-    if (!strip) return;
-    const el = strip;
-    const check = () => (overflowing = el.scrollWidth > el.clientWidth);
-    const ro = new ResizeObserver(check);
-    ro.observe(el);
-    const mo = new MutationObserver(check); // tabs added, closed or renamed
-    mo.observe(el, { childList: true, subtree: true, characterData: true });
-    return () => (ro.disconnect(), mo.disconnect());
+  // An agent's pane: what it's doing, from its shell (polled every second).
+  const shell = $derived(tab.kind === "term" ? shells.all[tab.id] : undefined);
+  const agent = $derived(tab.kind === "term" ? (shell ? shell.agent : tab.agent) : undefined);
+  const status = $derived(shell?.agent ? statusOf(shell) : null);
+  // What it's at: its task (the title Claude Code keeps), then its latest step on screen.
+  const summary = $derived.by(() => {
+    if (!agent || !shell) return { task: "", step: "" };
+    if (shell.asking) return { task: shell.asking === "approval" ? "Waiting for your approval" : "Asking you a question", step: "" };
+    const task = cleanTitle(shell.title, shell.cwd, agent);
+    const step = shell.doing ?? "";
+    return task || step ? { task, step } : { task: shell.busy ? "Working…" : "Waiting for your next message", step: "" };
   });
-  function wheel(e: WheelEvent) {
-    if (!strip || !overflowing || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+  const diff = $derived(agent ? diffs[shell?.cwd || (tab.kind === "term" ? tab.cwd : "")] : undefined);
+  // A terminal running something (a dev server, a build): its command, and the ports it listens on.
+  const job = $derived(!agent ? (shell?.job ?? null) : null);
+  const ports = $derived(job ? [...new Set((infra.scan?.listeners ?? []).filter((l) => l.tab === tab.id).flatMap((l) => l.ports))] : []);
+  const stop = () => invoke("pty_write", { id: tab.id, data: "\x03" }).catch(() => {});
+
+  // Move a pane by dragging its grip onto another: the two trade places.
+  function lift(e: DragEvent) {
+    e.dataTransfer?.setData("text/x-pane", tab.id);
+    e.dataTransfer!.effectAllowed = "move";
+    lifted = tab.id;
+    app.dragging = true; // pages (native views over their pane) step aside so the drop targets show
+  }
+  const land = () => ((lifted = ""), (app.dragging = false));
+  let over = $state(false);
+  function drop(e: DragEvent) {
+    const id = e.dataTransfer?.getData("text/x-pane");
+    over = false;
+    if (!id || id === tab.id) return;
     e.preventDefault();
-    strip.scrollLeft += e.deltaY;
+    L.swap(app.board, id, tab.id);
+    activate(id);
+    land();
   }
-  // Sideways only: scrollIntoView would also nudge the strip vertically
-  $effect(() => {
-    void pane.tabs.length;
-    const t = strip?.children[pane.active] as HTMLElement | undefined;
-    if (!strip || !t) return;
-    const left = t.offsetLeft, right = left + t.offsetWidth;
-    if (left < strip.scrollLeft) strip.scrollLeft = left;
-    else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth;
-  });
-  // The strip is a fixed-height row: overflow-y hidden still lets WebKit scroll it vertically, so pin it to the top
-  const pinTop = (e: Event) => ((e.currentTarget as HTMLElement).scrollTop = 0);
-
-  // Dragging a tab near either end of the strip scrolls it, faster the closer to the edge
-  const EDGE = 40, MAX_SPEED = 14;
-  let edgeSpeed = 0, edgeFrame = 0;
-  function dragEdge(e: DragEvent) {
-    if (!strip || !overflowing) return;
-    const r = strip.getBoundingClientRect();
-    const fromLeft = e.clientX - r.left, fromRight = r.right - e.clientX;
-    edgeSpeed = fromLeft < EDGE ? -MAX_SPEED * (1 - fromLeft / EDGE) : fromRight < EDGE ? MAX_SPEED * (1 - fromRight / EDGE) : 0;
-    if (edgeSpeed && !edgeFrame) edgeFrame = requestAnimationFrame(edgeStep);
-  }
-  function edgeStep() {
-    if (!strip || !edgeSpeed || !app.dragging) return stopEdge();
-    strip.scrollLeft += edgeSpeed;
-    edgeFrame = requestAnimationFrame(edgeStep);
-  }
-  function stopEdge() {
-    cancelAnimationFrame(edgeFrame);
-    edgeSpeed = edgeFrame = 0;
-  }
-  function leaveStrip(e: DragEvent) {
-    if (!strip?.contains(e.relatedTarget as Node)) stopEdge();
-  }
-  $effect(() => stopEdge);
-
-  // Run an action against this pane rather than whichever was focused before.
-  const here = (fn: () => void) => () => ((app.focused = pane.id), fn());
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<section class="pane slab" class:focused={app.focused === pane.id} onfocusin={() => (app.focused = pane.id)} onpointerdown={() => (app.focused = pane.id)}>
+{#snippet grip()}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="bar" ondragover={(e) => e.preventDefault()} ondrop={(e) => drop(e, pane.tabs.length)}>
-    <div class="tabs" class:overflowing bind:this={strip} onwheel={wheel} onscroll={pinTop} ondragover={dragEdge} ondragleave={leaveStrip} ondrop={stopEdge}>
-    {#each pane.tabs as t, i (t.id)}
-      <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-      <div
-        class="tab"
-        class:active={i === pane.active}
-        draggable={renaming !== t.id}
-        title={t.kind === "term" ? t.cwd : t.kind === "web" ? t.url : t.kind === "db" ? describe(t.target) : t.path}
-        onclick={() => (pane.active = i)}
-        onauxclick={(e) => e.button === 1 && closeTab(t.id)}
-        oncontextmenu={(e) => tabMenu(e, t)}
-        ondblclick={() => t.kind === "term" && (renaming = t.id)}
-        ondragstart={(e) => (e.dataTransfer?.setData("text/x-tab", t.id), (app.dragging = true))}
-        ondragend={() => (app.dragging = false)}
-        ondrop={(e) => drop(e, i)}
-      >
-        {#if t.kind === "term" && t.agent && agentProvider[t.agent]}<span class="agent" class:working={activity[t.id] === "busy"} title={activity[t.id] === "busy" ? "Working" : undefined}><ProviderIcon provider={agentProvider[t.agent]} size={13} /></span>{:else if t.kind === "term"}<SquareTerminal size={13} strokeWidth={1.5} />{:else if t.kind === "diff"}<GitCompare size={13} strokeWidth={1.5} />{:else if t.kind === "web" && icons[t.id]}<img class="favicon" src={icons[t.id].src} alt="" onerror={() => delete icons[t.id]} />{:else if t.kind === "web"}<Globe size={13} strokeWidth={1.5} />{:else if t.kind === "db"}<Database size={13} strokeWidth={1.5} />{:else if !t.path}<NotebookPen size={13} strokeWidth={1.5} />{/if}
-        {#if renaming === t.id}
-          <input
-            class="rename"
-            value={tabLabel(t)}
-            use:focusInput
-            onclick={(e) => e.stopPropagation()}
-            onblur={(e) => finishRename(t, e.currentTarget.value)}
-            onkeydown={(e) => {
-              if (e.key === "Enter") finishRename(t, e.currentTarget.value);
-              else if (e.key === "Escape") renaming = "";
-            }}
-          />
-        {:else}
-          <span class="name">{tabLabel(t)}</span>
+  <span class="grip" draggable="true" ondragstart={lift} ondragend={land} title="Drag onto another pane to swap them"><GripVertical size={13} strokeWidth={1.5} /></span>
+{/snippet}
+{#snippet actions()}
+  <span class="acts">
+    <button class="icon-btn" onclick={() => minimizeTab(tab.id)} title="Minimize to the status bar" aria-label="Minimize"><Minus size={13} strokeWidth={1.5} /></button>
+    <button class="icon-btn" onclick={() => closeTab(tab.id)} title="Close (⌘W)" aria-label="Close"><X size={13} strokeWidth={1.5} /></button>
+  </span>
+{/snippet}
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<section class="pane slab" class:focused={app.focused === tab.id} style:--rc={color ? `var(--repo-${color})` : "var(--faint)"} onfocusin={() => (app.focused = tab.id)} onpointerdown={() => (app.focused = tab.id)}>
+  {#if tab.kind !== "web"}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <header oncontextmenu={menu} title={(tab.kind === "term" ? tab.cwd : tab.kind === "db" ? describe(tab.target) : tab.path) + (where?.foreign ? "\nNot in this workspace's folder" : "")}>
+      <div class="top">
+        {@render grip()}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <span class="title" ondblclick={() => tab.kind === "term" && (renaming = true)}>
+          {#if agent && agentProvider[agent]}<span class="agent" class:working={activity[tab.id] === "busy"}><ProviderIcon provider={agentProvider[agent]} size={13} /></span>
+          {:else if tab.kind === "term"}<SquareTerminal size={13} strokeWidth={1.5} />
+          {:else if tab.kind === "diff"}<GitCompare size={13} strokeWidth={1.5} />
+          {:else if tab.kind === "db"}<Database size={13} strokeWidth={1.5} />
+          {:else if !tab.path}<NotebookPen size={13} strokeWidth={1.5} />{/if}
+          {#if renaming}
+            <input class="rename" value={tab.kind === "term" ? (tab.name ?? "") : ""} placeholder={tabLabel({ ...tab, name: undefined } as Tab)} use:focusInput
+              onkeydown={(ev) => {
+                ev.stopPropagation();
+                if (ev.key === "Enter") finishRename(ev.currentTarget.value);
+                if (ev.key === "Escape") renaming = false;
+              }}
+              onblur={(ev) => finishRename(ev.currentTarget.value)}
+            />
+          {:else}
+            <span class="name">{job && tab.kind === "term" && !tab.name ? job : tabLabel(tab)}</span>
+          {/if}
+          {#if app.dirty[tab.id]}<span class="dot" title="Unsaved"></span>{/if}
+        </span>
+        {#if where}
+          <span class="seg project">{#if where.git}<span class="repo-dot"></span>{:else}<Folder size={12} strokeWidth={1.5} />{/if}{where.project}</span>
+          {#if where.wt}<span class="chip" title="Worktree: {repo?.root}"><GitFork size={11} strokeWidth={1.5} />{where.wt}</span>{/if}
+          {#if where.branch}<span class="chip br" title="Branch"><GitBranch size={11} strokeWidth={1.5} />{where.branch}</span>{/if}
+          {#if where.rel && !agent}<span class="rel">{where.rel}</span>{/if}
         {/if}
-        {#if activity[t.id] === "attention"}<span class="attention" title="Needs your attention"></span>{/if}
-        {#if app.dirty[t.id]}<span class="dot" title="Unsaved"></span>{/if}
-        <button class="icon-btn x" onclick={(e) => (e.stopPropagation(), closeTab(t.id))} aria-label="Close tab"><X size={13} strokeWidth={1.5} /></button>
-      </div>
-    {/each}
-    </div>
-    <button class="icon-btn" onclick={here(newNote)} title="New note (⌘N)"><NotebookPen size={14} strokeWidth={1.5} /></button>
-    <button class="icon-btn" onclick={here(newTerminal)} title="New terminal (⌘T)"><SquareTerminal size={14} strokeWidth={1.5} /></button>
-    <button class="icon-btn" onclick={here(() => openBrowser())} title="New browser tab (⇧⌘T)"><Globe size={14} strokeWidth={1.5} /></button>
-    <button class="icon-btn" onclick={here(() => splitFocused("row"))} title="Split right (⌘D)"><Columns2 size={14} strokeWidth={1.5} /></button>
-    <button class="icon-btn" onclick={here(() => splitFocused("col"))} title="Split down (⇧⌘D)"><Rows2 size={14} strokeWidth={1.5} /></button>
-  </div>
-  {#if where}
-    <div class="where" title={(tab.kind === "term" ? tab.cwd : tab.kind === "web" ? tab.url : tab.kind === "db" ? tab.target.root : tab.path) + (where.foreign ? "\nNot the folder in the sidebar" : "")}>
-      <span class="seg project">{#if where.git}<FolderGit2 size={12} strokeWidth={1.5} />{:else}<Folder size={12} strokeWidth={1.5} />{/if}{where.project}</span>
-      {#if where.wt}<span class="seg" title="Worktree: {repo?.root}"><GitFork size={12} strokeWidth={1.5} />{where.wt}</span>{/if}
-      {#if where.branch}<span class="seg" title="Branch"><GitBranch size={12} strokeWidth={1.5} />{where.branch}</span>{/if}
-      {#if where.rel}<span class="rel">{where.rel}</span>{/if}
-      {#if tab.kind === "file" && !mediaKind(tab.path)}
-        <span class="actions">
+        <span class="spacer"></span>
+        {#if status === "busy"}<span class="pill working"><i></i>Working · {fmtSpan(shell?.since ?? 0)}</span>
+        {:else if status === "attention"}<span class="pill needs"><i></i>Needs you</span>
+        {:else if status === "idle"}<span class="pill"><i></i>Ready</span>
+        {:else if job}<span class="pill run" title={ports.length ? `Listening on ${ports.map((p) => `:${p}`).join(", ")}` : job}><i></i>running{#if ports.length} · :{ports.join(", :")}{/if}</span>
+          <button class="icon-btn" onclick={stop} title="Stop it (⌃C)" aria-label="Stop"><Square size={11} strokeWidth={2} /></button>
+        {:else if tab.kind === "term"}<span class="pill">idle</span>
+        {:else if activity[tab.id] === "attention"}<span class="attention" title="Needs your attention"></span>{/if}
+        {#if tab.kind === "file" && tab.path && !mediaKind(tab.path)}
           {#if !tab.preview}
             <button class="icon-btn wrap" class:on={tab.wrap !== false} onclick={() => (tab.wrap = tab.wrap === false)} title={tab.wrap !== false ? "Don't wrap lines" : "Wrap lines"} aria-pressed={tab.wrap !== false}><TextWrap size={13} strokeWidth={1.5} /></button>
           {/if}
@@ -240,35 +191,37 @@
               {#if tab.preview}<Pencil size={13} strokeWidth={1.5} />{:else}<Eye size={13} strokeWidth={1.5} />{/if}
             </button>
           {/if}
-        </span>
+        {/if}
+        {@render actions()}
+      </div>
+      {#if agent && summary.task + summary.step}
+        <div class="sum" class:dim={status === "idle"}>
+          <span class="lead">{status === "attention" ? "?" : status === "busy" ? "↳" : "✓"}</span>
+          <span class="text">{summary.task}{#if summary.task && summary.step}<span class="step"> · {summary.step}</span>{:else if summary.step}{summary.step}{/if}</span>
+          {#if diff?.files}<span class="diffst" title="Changed since it split off the main branch, committed or not">{diff.files} file{diff.files === 1 ? "" : "s"} <span class="a">+{diff.added}</span> <span class="d">−{diff.removed}</span></span>{/if}
+        </div>
       {/if}
-    </div>
+    </header>
   {/if}
   <div class="body">
-    {#if tab}
-      {#key tab.id}
-        {#if tab.kind === "term"}
-          <Terminal tabId={tab.id} cwd={tab.cwd} />
-        {:else if tab.kind === "web"}
-          <Browser {tab} />
-        {:else if tab.kind === "db"}
-          <DbView {tab} />
-        {:else if tab.kind === "diff"}
-          <Diff path={tab.path} staged={tab.staged} orig={tab.orig} ref={tab.ref} base={tab.base} root={tab.root} />
-        {:else if mediaKind(tab.path)}
-          <Media path={tab.path} />
-        {:else}
-          <Editor tabId={tab.id} path={tab.path} preview={!!tab.preview} wrap={tab.wrap !== false} />
-        {/if}
-      {/key}
-    {:else}
-      <div class="empty"><span><kbd>⌘T</kbd> new terminal</span><span><kbd>⌘N</kbd> new note</span><span><kbd>⌘O</kbd> open folder</span></div>
-    {/if}
-    {#if app.dragging}
+    {#key tab.id}
+      {#if tab.kind === "term"}
+        <Terminal tabId={tab.id} cwd={tab.cwd} />
+      {:else if tab.kind === "web"}
+        <Browser {tab} lead={grip} trail={actions} />
+      {:else if tab.kind === "db"}
+        <DbView {tab} />
+      {:else if tab.kind === "diff"}
+        <Diff path={tab.path} staged={tab.staged} orig={tab.orig} ref={tab.ref} base={tab.base} root={tab.root} />
+      {:else if mediaKind(tab.path)}
+        <Media path={tab.path} />
+      {:else}
+        <Editor tabId={tab.id} path={tab.path} preview={!!tab.preview} wrap={tab.wrap !== false} />
+      {/if}
+    {/key}
+    {#if app.dragging && lifted && lifted !== tab.id}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="drop" ondragover={over} ondragleave={() => (zone = null)} ondrop={dropBody}>
-        {#if zone}<div class="zone {zone}"></div>{/if}
-      </div>
+      <div class="drop" class:over ondragover={(e) => (e.preventDefault(), (over = true))} ondragleave={() => (over = false)} ondrop={drop}>{#if over}<span>Swap places</span>{/if}</div>
     {/if}
   </div>
 </section>
@@ -282,110 +235,230 @@
     height: 100%;
     min-width: 0;
     min-height: 0;
+    container-type: inline-size;
     transition: box-shadow var(--dur-base) var(--ease-standard);
   }
-  /* Gold = focus: the focused slab gets a gold hairline and halo, its active tab a gold tick */
+  /* Gold = focus: the focused slab gets a gold hairline and halo */
   .pane.focused {
     box-shadow: var(--sh-slab), var(--ring-focus);
   }
-  .bar {
+  header {
+    display: grid;
+    gap: 4px;
+    flex: none;
+    padding: 6px 6px 6px 4px;
+    background: var(--slab-head);
+    border-bottom: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+  }
+  .top {
     display: flex;
     align-items: center;
-    gap: 3px;
-    height: 40px;
-    flex: none;
-    padding: 0 6px;
-    background: var(--slab-head);
-  }
-  /* The tabs scroll on their own, under a thin scrollbar along the bottom edge, so the pane actions stay put.
-     Tabs sit at the top of a full-height strip so they don't shift when the scrollbar appears */
-  .tabs {
-    position: relative; /* offsetParent for the tabs */
-    display: flex;
-    align-items: flex-start;
-    gap: 3px;
-    flex: 1;
+    gap: 8px;
     min-width: 0;
-    height: 100%;
-    padding-top: 6px;
-    overflow-x: auto;
-    overflow-y: hidden;
+    height: 26px;
+    white-space: nowrap;
   }
-  .tabs::-webkit-scrollbar {
-    height: 6px;
+  .grip {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 24px;
+    flex: none;
+    border-radius: 5px;
+    color: var(--faint);
+    cursor: grab;
+    opacity: 0.4;
+    transition: opacity var(--dur-quick) var(--ease-standard);
   }
-  /* The scrollbar takes the bottom 6px and clips what's under it: lift the tabs and tuck the gold tick in above it */
-  .tabs.overflowing {
-    padding-top: 2px;
+  .pane:hover .grip {
+    opacity: 1;
   }
-  .focused .tabs.overflowing .tab.active::before {
-    bottom: -3px;
+  .grip:hover {
+    background: var(--hover);
   }
-  /* Tabs are chips, not notches */
-  .tab {
-    position: relative;
+  .title {
     display: flex;
     align-items: center;
     gap: 6px;
-    height: 28px;
-    padding: 0 4px 0 10px;
-    border-radius: var(--r-control);
-    color: var(--muted-foreground);
-    font-size: 12.5px;
+    min-width: 0;
+    max-width: 45%;
     flex: none;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: color var(--dur-quick) var(--ease-standard), background-color var(--dur-quick) var(--ease-standard);
-  }
-  .tab:hover {
-    background: var(--hover);
     color: var(--foreground);
+    font-size: 12.5px;
+    font-weight: 500;
   }
-  .tab.active {
-    background: var(--chip-on);
-    box-shadow: var(--sh-chip);
-    color: var(--foreground);
-  }
-  .focused .tab.active::before {
-    content: "";
-    position: absolute;
-    left: 50%;
-    bottom: -6px;
-    width: 18px;
-    height: 2px;
-    margin-left: -9px;
-    border-radius: 9999px;
-    background: var(--gold);
-    box-shadow: 0 0 8px color-mix(in oklch, var(--gold) 70%, transparent);
+  .title > :global(svg) {
+    flex: none;
+    color: var(--muted-foreground);
   }
   .name {
-    max-width: 200px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .rename {
-    width: 140px;
-    padding: 1px 4px;
-    border: 1px solid var(--gold-ring);
-    border-radius: 4px;
-    background: var(--background);
-    color: var(--foreground);
-    font: inherit;
+  .seg {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 32px;
+    flex: 0 1 auto;
+    overflow: hidden;
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+    text-overflow: ellipsis;
   }
-  .dot {
+  .repo-dot {
+    width: 8px;
+    height: 8px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--rc);
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 28px;
+    max-width: 160px;
+    flex: 0 1 auto;
+    overflow: hidden;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 5px;
+    background: var(--hover);
+    color: var(--muted-foreground);
+    font: 10.5px var(--font-mono);
+    text-overflow: ellipsis;
+  }
+  .chip.br {
+    background: color-mix(in oklch, var(--rc) 12%, transparent);
+  }
+  .rel {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--faint);
+    font: 11px var(--font-mono);
+    text-overflow: ellipsis;
+  }
+  .spacer {
+    flex: 1;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 10px;
+    background: var(--hover);
+    color: var(--muted-foreground);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  .pill i {
     width: 6px;
     height: 6px;
-    border-radius: 9999px;
-    background: var(--gold);
+    border-radius: 50%;
+    background: currentColor;
   }
-  /* Agent state: while it works its icon breathes, with a dot pulsing beneath in step; an ember dot after the name
-     when it's done or asking while you were elsewhere */
-  .favicon {
-    width: 13px;
-    height: 13px;
+  .pill.working {
+    background: var(--gold-soft);
+    color: var(--gold);
+  }
+  .pill.needs {
+    background: oklch(0.7 0.17 50 / 16%);
+    color: oklch(0.7 0.17 50);
+  }
+  .pill.run {
+    background: oklch(0.6 0.14 150 / 14%);
+    color: oklch(0.6 0.14 150);
+  }
+  .pill.working i,
+  .pill.run i {
+    animation: pulse 2.4s ease-in-out infinite;
+  }
+  .sum .step {
+    color: var(--muted-foreground);
+  }
+  .diffst {
     flex: none;
-    object-fit: contain;
-    border-radius: 2px;
+    margin-left: auto;
+    color: var(--muted-foreground);
+    font: 10.5px var(--font-mono);
+  }
+  .diffst .a {
+    color: var(--diff-add-gutter);
+  }
+  .diffst .d {
+    color: var(--diff-del-gutter);
+  }
+  .acts {
+    display: flex;
+    flex: none;
+  }
+  .acts > .icon-btn,
+  .top > .icon-btn {
+    width: 24px;
+    height: 24px;
+  }
+  .wrap.on {
+    color: var(--gold);
+  }
+  .sum {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 0 6px 0 26px;
+    color: var(--foreground);
+    font-size: 12px;
+  }
+  .sum.dim {
+    color: var(--muted-foreground);
+  }
+  .sum .lead {
+    flex: none;
+    color: var(--faint);
+  }
+  .sum .text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Narrow panes drop the least useful details first */
+  @container (max-width: 480px) {
+    .rel,
+    .chip.br {
+      display: none;
+    }
+  }
+  @container (max-width: 360px) {
+    .seg,
+    .chip {
+      display: none;
+    }
+  }
+  .body {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+  }
+  .drop {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: grid;
+    place-items: center;
+  }
+  .drop.over {
+    margin: 8px;
+    background: var(--gold-soft);
+    border: 1px dashed var(--gold-ring);
+    border-radius: var(--r-control);
+    color: var(--foreground);
+    font-size: 13px;
+    font-weight: 500;
   }
   .agent {
     position: relative;
@@ -407,8 +480,6 @@
     background: var(--gold);
     animation: pulse 2.4s ease-in-out infinite;
   }
-  /* Only brightness breathes, the glow with it; the shape stays put. Opacity alone: the compositor runs it, while an
-     animated filter has the page repaint every frame for as long as an agent works */
   @keyframes breathe {
     0%,
     100% {
@@ -436,7 +507,6 @@
     background: oklch(0.7 0.17 50);
     box-shadow: 0 0 0 2px oklch(0.7 0.17 50 / 25%);
   }
-  /* The global reduced-motion rule shortens animations to 1ms, which would make an infinite one strobe */
   @media (prefers-reduced-motion: reduce) {
     .agent.working :global(svg),
     .agent.working::after {
@@ -446,111 +516,19 @@
       filter: drop-shadow(0 0 2px color-mix(in oklch, var(--gold) 70%, transparent));
     }
   }
-  .bar > .icon-btn {
-    align-self: center;
-    visibility: hidden;
-  }
-  /* Pane actions appear only while the bar is hovered (all have shortcuts: ⌘N/⌘T/⌘D/⇧⌘D/⌘E).
-     No fade: WKWebView doesn't repaint the end of a transition inside this scrolling bar, so they stayed on screen */
-  .bar:hover > .icon-btn {
-    visibility: visible;
-  }
-  .x {
-    width: 20px;
-    height: 20px;
-    border-radius: 6px;
-    visibility: hidden;
-  }
-  .tab:hover .x,
-  .tab.active .x {
-    visibility: visible;
-  }
-  .where {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    height: 26px;
-    flex: none;
-    padding: 0 14px;
-    background: var(--surface);
-    border-bottom: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
-    color: var(--muted-foreground);
-    font-size: 11.5px;
-    white-space: nowrap;
-    overflow: hidden;
-  }
-  .actions {
-    display: flex;
-    margin-left: auto;
-    flex: none;
-  }
-  .actions > .icon-btn {
-    width: 20px;
-    height: 20px;
-  }
-  .wrap.on {
-    color: var(--gold);
-  }
-  .seg {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-    flex: none;
-  }
-  .project {
-    color: var(--foreground);
-    font-weight: 500;
-  }
-  .rel {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .body {
-    position: relative;
-    flex: 1;
-    min-height: 0;
-  }
-  .drop {
-    position: absolute;
-    inset: 0;
-    z-index: 10;
-  }
-  .zone {
-    position: absolute;
-    inset: 8px;
-    background: var(--gold-soft);
+  .rename {
+    width: 140px;
+    padding: 1px 4px;
     border: 1px solid var(--gold-ring);
-    border-radius: var(--r-control);
-    pointer-events: none;
-    transition: all var(--dur-quick) var(--ease-out-quint);
+    border-radius: 4px;
+    background: var(--background);
+    color: var(--foreground);
+    font: inherit;
   }
-  .zone.left { right: 50%; }
-  .zone.right { left: 50%; }
-  .zone.top { bottom: 50%; }
-  .zone.bottom { top: 50%; }
-  .empty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    height: 100%;
-    background: var(--surface);
-    color: var(--muted-foreground);
-    font-size: 13px;
-  }
-  kbd {
-    display: inline-block;
-    min-width: 28px;
-    margin-right: 8px;
-    padding: 1px 6px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--muted);
-    font-family: inherit;
-    font-size: 11px;
-    text-align: center;
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background: var(--gold);
   }
 </style>

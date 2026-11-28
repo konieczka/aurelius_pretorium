@@ -39,9 +39,9 @@
   function start(l: Launch) {
     if (!l.command) return;
     open = false;
-    if (!review) return void runInTerminal(scopeDir(), l.command, "rightmost");
+    if (!review) return void runInTerminal(scopeDir(), l.command);
     const r = reviewLaunch(l.agent, l.command, fix);
-    const id = runInTerminal(scopeDir(), r.command, "rightmost");
+    const id = runInTerminal(scopeDir(), r.command);
     typeIntoAgent(id, Object.keys(agentProvider).find((c) => agentProvider[c] === l.agent)!, r.steps);
   }
 

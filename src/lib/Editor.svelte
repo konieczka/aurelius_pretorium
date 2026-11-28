@@ -39,8 +39,7 @@
     if (!e?.view) return false;
     flushes.get(tabId)?.();
     // The tab's path, not e.path: the file may have been moved since it was opened.
-    const f = findTab(app.root, tabId);
-    const tab = f?.pane.tabs[f.index];
+    const tab = findTab(app.board, tabId);
     if (tab?.kind !== "file") return false;
     const untitled = !tab.path;
     const path = tab.path || (await save({ defaultPath: `${app.workspace}/Untitled.md` }));

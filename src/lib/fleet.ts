@@ -65,7 +65,7 @@ export function byProject(rows: Row[], projectOf: (r: Row) => string): Group[] {
 }
 
 // A prompt that's up outranks the spinner: some agents keep it going while they wait for an answer.
-const statusOf = (s: Shell): Status => (s.asking ? "attention" : s.busy ? "busy" : s.attention ? "attention" : "idle");
+export const statusOf = (s: Shell): Status => (s.asking ? "attention" : s.busy ? "busy" : s.attention ? "attention" : "idle");
 
 /** 42s, 5m, 3h, 2d */
 export function fmtSpan(ms: number) {
