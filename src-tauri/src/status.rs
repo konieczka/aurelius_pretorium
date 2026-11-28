@@ -41,7 +41,7 @@ pub enum Ask {
 
 impl Signals {
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.screen.process(bytes);
+        self.on_screen(|p| p.process(bytes));
         for &b in bytes {
             self.state = match (self.state, b) {
                 (Esc::Ground, 0x07) => {
@@ -75,13 +75,21 @@ impl Signals {
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
-        self.screen.screen_mut().set_size(rows, cols);
+        self.on_screen(|p| p.screen_mut().set_size(rows, cols));
+    }
+
+    /// vt100 panics on some output (e.g. a wide char after a resize to 1 column): a blank screen beats a crashed app.
+    fn on_screen(&mut self, f: impl FnOnce(&mut vt100::Parser)) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut self.screen))).is_err() {
+            let (rows, cols) = self.screen.screen().size();
+            self.screen = vt100::Parser::new(rows, cols, 0);
+        }
     }
 
     /// The prompt on screen now, if one is.
     pub fn prompt(&self) -> Option<Ask> {
         let s = self.screen.screen();
-        prompt_in(&s.rows(0, s.size().1).collect::<Vec<_>>())
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prompt_in(&s.rows(0, s.size().1).collect::<Vec<_>>()))).ok().flatten()
     }
 
     /// The agent's latest step on screen (for its pane's header): see `doing_in`.
@@ -400,6 +408,16 @@ impl RunTrack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vt100_panic_resets_the_screen_instead_of_crashing() {
+        let mut s = Signals::default();
+        s.feed(b"\x1b[K\x1b[2M\x1b[4@aa");
+        s.resize(23, 1);
+        s.feed("\x1b[4@\u{4e2d}\x1b[?1049h".as_bytes()); // panics inside vt100 0.16.2
+        s.feed(b"still alive");
+        let _ = s.prompt();
+    }
 
     #[test]
     fn a_run_sees_its_agent_once_and_ends_when_the_shell_is_back_for_a_while() {
