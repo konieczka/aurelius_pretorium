@@ -1,5 +1,6 @@
 <script lang="ts">
   import { RotateCw, TrendingDown, TrendingUp, TriangleAlert, X } from "@lucide/svelte";
+  import Activity from "./Activity.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import UsageChart from "./UsageChart.svelte";
   import { closeUsage, loadLimits, loadStats, poll, usage } from "./usageView.svelte";
@@ -39,7 +40,7 @@
     <header>
       <div>
         <h1>Usage</h1>
-        <p class="sub">Subscription limits and token use across your AI coding tools</p>
+        <p class="sub">Subscription limits, token use and how you work with your AI coding tools</p>
       </div>
       <button class="icon-btn" onclick={closeUsage} title="Close (Esc)" aria-label="Close usage"><X size={16} strokeWidth={1.5} /></button>
     </header>
@@ -169,6 +170,8 @@
         </table>
       {/if}
     </section>
+
+    <Activity />
   </div>
 </div>
 

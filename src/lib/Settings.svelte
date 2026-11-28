@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Check, Monitor, Moon, Sun, X } from "@lucide/svelte";
+  import { activity, clearActivity, setKeepDays, setRecording } from "./activityView.svelte";
   import { closeSettings } from "./settingsView.svelte";
   import { PALETTES, setMode, setPalette, theme, type Mode, type Palette } from "./theme.svelte";
   import { paletteName } from "./palette";
@@ -10,6 +11,14 @@
     { id: "dark", label: "Dark", icon: Moon },
     { id: "system", label: "System", icon: Monitor },
   ];
+
+  const keeps = [[30, "30 days"], [90, "90 days"], [0, "Forever"]] as const;
+  let clearing = $state<"" | "ask" | "done">("");
+  async function clear() {
+    await clearActivity().catch(() => {});
+    clearing = "done";
+    setTimeout(() => (clearing = ""), 2000);
+  }
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape" && !e.defaultPrevented && !(e.target as Element).closest?.("input, textarea")) closeSettings();
@@ -23,7 +32,7 @@
     <header>
       <div>
         <h1>Settings</h1>
-        <p class="sub">How Pretorium looks, in every window</p>
+        <p class="sub">How Pretorium looks and what it records, in every window</p>
       </div>
       <button class="icon-btn" onclick={closeSettings} title="Close (Esc)" aria-label="Close settings"><X size={16} strokeWidth={1.5} /></button>
     </header>
@@ -92,6 +101,39 @@
         {/each}
       </div>
     </section>
+
+    <section>
+      <h2>Activity</h2>
+      <p class="hint top">When you're active, which folder is in front, how long agents work and wait on you, and how many work at once. Shown on the Usage page. Kept on this Mac only, as counts and times: what you type is never stored.</p>
+      <div class="act">
+        <div class="act-row">
+          <span class="act-label"><b>Record workspace activity</b></span>
+          <button class="switch" role="switch" aria-checked={activity.on} aria-label="Record workspace activity" onclick={() => setRecording(!activity.on)}></button>
+        </div>
+        <div class="act-row">
+          <span class="act-label"><b>Keep for</b><span>Older days are deleted when recording starts.</span></span>
+          <div class="modes" role="radiogroup" aria-label="Keep activity for">
+            {#each keeps as [d, label] (d)}
+              <button class="mode" class:on={activity.keepDays === d} role="radio" aria-checked={activity.keepDays === d} onclick={() => setKeepDays(d)}>{label}</button>
+            {/each}
+          </div>
+        </div>
+        <div class="act-row">
+          <span class="act-label"><b>Clear activity data</b><span>Deletes everything recorded so far, records and streaks included.</span></span>
+          <span class="act-clear">
+            {#if clearing === "ask"}
+              <span class="hint-inline">Delete all activity data?</span>
+              <button class="act-btn" onclick={() => (clearing = "")}>Cancel</button>
+              <button class="act-btn danger" onclick={clear}>Delete</button>
+            {:else if clearing === "done"}
+              <span class="hint-inline">Deleted</span>
+            {:else}
+              <button class="act-btn danger" onclick={() => (clearing = "ask")}>Clear…</button>
+            {/if}
+          </span>
+        </div>
+      </div>
+    </section>
   </div>
 </div>
 
@@ -145,6 +187,94 @@
   }
   .hint.top {
     margin: -4px 0 12px;
+  }
+  .act {
+    display: flex;
+    flex-direction: column;
+    border-radius: 12px;
+    background: var(--hover);
+    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--border) 60%, transparent);
+  }
+  .act-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 12px;
+  }
+  .act-row + .act-row {
+    border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+  }
+  .act-label {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    font-size: 13px;
+  }
+  .act-label b {
+    font-weight: 500;
+  }
+  .act-label span,
+  .hint-inline {
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+  .act-clear {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+  }
+  .act-btn {
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--input);
+    border-radius: var(--radius-sm);
+    background: var(--background);
+    color: var(--foreground);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .act-btn:hover {
+    background: var(--accent);
+  }
+  .act-btn.danger {
+    color: var(--destructive);
+  }
+  .switch {
+    position: relative;
+    flex: none;
+    width: 34px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 9999px;
+    background: var(--border-strong);
+    cursor: pointer;
+    transition: background-color var(--dur-quick) var(--ease-standard);
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 9999px;
+    background: var(--surface);
+    box-shadow: 0 1px 2px oklch(0 0 0 / 0.25);
+    transition: left var(--dur-quick) var(--ease-standard);
+  }
+  .switch[aria-checked="true"] {
+    background: var(--gold);
+  }
+  .switch[aria-checked="true"]::after {
+    left: 16px;
+  }
+  .switch:focus-visible {
+    box-shadow: var(--ring-focus);
+    outline: none;
   }
   .ws-list {
     display: flex;
