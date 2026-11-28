@@ -9,7 +9,7 @@ import { openFolder } from "./workspaces.svelte";
 import { app, copyText, forgetFolder, openDiff, scopeDir, setScope } from "./state.svelte";
 import { shells, type Shell } from "./agents.svelte";
 import { popupMenu, sep, type MenuEntry } from "./contextMenu";
-import { blockedByChanges, branchTasks, commitTasks, conflictPrompt, defaultBranch, finishStrategies, historyPrompt, mergeArgs, parseNameStatus, parseWorktrees, strategies, type MergeStrategy } from "./gitOps";
+import { blockedByChanges, branchTasks, commitTasks, conflictPrompt, defaultBranch, finishStrategies, historyPrompt, mergeArgs, parseNameStatus, parseRefs, parseWorktrees, REF_ARGS, strategies, type MergeStrategy, type Ref } from "./gitOps";
 import type { Commit } from "./graph";
 
 const runIn = (cwd: string, args: string[]) => invoke<string>("git", { cwd, args });
@@ -22,16 +22,8 @@ const goTo = (path: string) => setScope(path);
 
 export const worktrees = () => runIn(git.root, ["worktree", "list", "--porcelain"]).then(parseWorktrees, () => []);
 
-type Ref = { ref: string; name: string; remote: boolean; sha: string; wt: string; subject: string };
 async function refs(): Promise<Ref[]> {
-  const fmt = "%(refname)%09%(objectname:short)%09%(worktreepath)%09%(contents:subject)";
-  return (await run(["for-each-ref", "--sort=-committerdate", `--format=${fmt}`, "refs/heads", "refs/remotes"]).catch(() => ""))
-    .split("\n")
-    .filter((l) => l && !l.split("\t")[0].endsWith("/HEAD"))
-    .map((l) => {
-      const [ref, sha, wt, ...subject] = l.split("\t");
-      return { ref, name: ref.replace(/^refs\/(heads|remotes)\//, ""), remote: ref.startsWith("refs/remotes/"), sha, wt, subject: subject.join("\t") };
-    });
+  return parseRefs(await run(REF_ARGS).catch(() => ""));
 }
 const refHint = (r: Ref) => (r.name === git.status?.head ? "current" : r.wt && r.wt !== git.root ? `in worktree ${base(r.wt)}` : r.remote ? "remote" : "");
 

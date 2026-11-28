@@ -15,6 +15,36 @@ export function parseWorktrees(out: string): Worktree[] {
     });
 }
 
+export type Ref = { ref: string; name: string; remote: boolean; sha: string; wt: string; subject: string; time: number };
+export const REF_ARGS = ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%09%(objectname:short)%09%(worktreepath)%09%(committerdate:unix)%09%(contents:subject)", "refs/heads", "refs/remotes"];
+
+/** `git <REF_ARGS>`: local and remote branches, newest commit first (remote HEAD aliases dropped). */
+export function parseRefs(out: string): Ref[] {
+  return out
+    .split("\n")
+    .filter((l) => l && !l.split("\t")[0].endsWith("/HEAD"))
+    .map((l) => {
+      const [ref, sha, wt, time, ...subject] = l.split("\t");
+      return { ref, name: ref.replace(/^refs\/(heads|remotes)\//, ""), remote: ref.startsWith("refs/remotes/"), sha, wt, time: +time, subject: subject.join("\t") };
+    });
+}
+
+export type NavWorktree = Worktree & { done: boolean };
+/** A repo's worktrees (main first) and its branches with no worktree, for Source Control's list. A remote branch with a
+ * local twin is left out; a linked worktree whose branch is in `merged` (`git branch --merged <main>`) is done. */
+export function navTree(wts: Worktree[], refs: Ref[], merged: string[]): { worktrees: NavWorktree[]; loose: Ref[] } {
+  const inWt = new Set(wts.map((w) => w.branch));
+  const locals = new Set(refs.filter((r) => !r.remote).map((r) => r.name));
+  const done = new Set(merged);
+  return {
+    worktrees: wts.map((w, i) => ({ ...w, done: i > 0 && done.has(w.branch) })),
+    loose: refs.filter((r) => !inWt.has(r.name) && !(r.remote && locals.has(r.name.slice(r.name.indexOf("/") + 1)))),
+  };
+}
+
+/** `git branch --merged X --format=%(refname:short)`. */
+export const parseLines = (out: string) => out.split("\n").map((l) => l.trim()).filter(Boolean);
+
 export type Stash = { ref: string; hash: string; time: number; message: string }; // ref: stash@{n}
 export const STASH_FORMAT = "%gd%x09%H%x09%ct%x09%gs";
 

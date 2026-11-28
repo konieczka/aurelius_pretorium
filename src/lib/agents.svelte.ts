@@ -10,7 +10,7 @@ import { parseShortstat, type DiffSize } from "./forum";
 /** What each agent's checkout changed since it split off the main branch, committed or not (its pane's header), by its
  * folder. Untracked files aren't counted. */
 export const diffs = $state<Record<string, DiffSize>>({});
-async function refreshDiff(cwd: string) {
+export async function refreshDiff(cwd: string) {
   const git = (args: string[]) => invoke<string>("git", { cwd, args }).then((o) => o.trim());
   try {
     const base = await mainBranch(cwd);
