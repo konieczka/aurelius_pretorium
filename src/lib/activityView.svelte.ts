@@ -36,7 +36,7 @@ export function setRecording(on: boolean) {
 export function setKeepDays(days: 30 | 90 | 0) {
   activity.keepDays = days;
   write("activityKeep", String(days));
-  if (activity.on) set(true); // prunes to the new length
+  set(); // prunes to the new length, recording or not
 }
 
 export const clearActivity = () => invoke("activity_clear");

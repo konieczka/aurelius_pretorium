@@ -17,6 +17,7 @@ use crate::{blocking, err, Res};
 const IDLE: i64 = 5 * 60_000; // no input for this long: you're away
 const GAP: i64 = 2 * 60_000; // no poll for this long: the Mac slept, or no window was open
 const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
 
 // shortcut: one schema, created if missing; switch to `user_version` migrations (see forum/store.rs) when it changes.
 const SCHEMA: &str = "
@@ -57,6 +58,10 @@ struct Rec {
     open: HashMap<(&'static str, String), Open>, // (kind, shell id or "") -> its span
     record: i64,
     last_poll: i64,
+    focus: Option<String>, // the folder in front, as the windows last said: reopened after a sleep or a clear
+    not_before: i64,       // a present span can't start earlier: you can't be here before a sleep, a clear or turning on
+    keep_days: u32,        // 0 keeps all
+    pruned: i64,
     minute: i64,
     keys: i64,
     active: bool,
@@ -134,6 +139,7 @@ impl Rec {
         }
         if self.last_poll > 0 && now - self.last_poll > GAP {
             self.close_all(self.last_poll)?;
+            self.not_before = now;
         }
         self.last_poll = now;
         let minute = now - now.rem_euclid(MINUTE);
@@ -141,6 +147,11 @@ impl Rec {
             self.flush(now)?;
             self.minute = minute;
         }
+        if now - self.pruned >= HOUR {
+            self.prune(now)?;
+        }
+        let focus = self.focus.clone();
+        self.set("focus", "", focus.as_deref().map(|f| (f, "")), now)?;
         for s in shells {
             let at = s.agent.map(|a| (a, s.cwd));
             self.set("agent", s.id, at.filter(|_| s.busy), now)?;
@@ -153,7 +164,7 @@ impl Rec {
         let active = input.last > 0 && now - input.last < IDLE;
         if active {
             if !self.open.contains_key(&("present", String::new())) {
-                self.set("present", "", Some(("", "")), input.since)?;
+                self.set("present", "", Some(("", "")), input.since.max(self.not_before))?;
             }
         } else {
             self.close(&("present", String::new()), input.last)?;
@@ -169,10 +180,19 @@ impl Rec {
         Ok(None)
     }
 
+    fn prune(&mut self, now: i64) -> Res<()> {
+        if let Some(db) = &self.db {
+            prune(db, self.keep_days, now)?;
+            self.pruned = now;
+        }
+        Ok(())
+    }
+
     fn stop(&mut self, now: i64) -> Res<()> {
         self.close_all(now)?;
         self.flush(now)?;
         self.db = None;
+        self.focus = None;
         self.minute = 0;
         self.last_poll = 0;
         Ok(())
@@ -242,8 +262,8 @@ fn prune(db: &Connection, keep_days: u32, now: i64) -> Res<()> {
     Ok(())
 }
 
-/// Turn recording on or off (`None` just reads it). `keep_days`: older data is deleted on turning it on (0 keeps all).
-/// Every window hears the change.
+/// Turn recording on or off (`None` just reads it). `keep_days`: data older than that is deleted now, and hourly while
+/// recording (0 keeps all). Every window hears the change.
 #[tauri::command]
 pub async fn activity_record(on: Option<bool>, keep_days: Option<u32>, app: AppHandle) -> Res<bool> {
     let h = app.clone();
@@ -256,9 +276,7 @@ pub async fn activity_record(on: Option<bool>, keep_days: Option<u32>, app: AppH
                     let db = open_db(&db_path(&h)?)?;
                     r.record = db.query_row("SELECT COALESCE(MAX(peak), 0) FROM minutes", [], |x| x.get(0)).map_err(err)?;
                     r.db = Some(db);
-                }
-                if let (Some(days), Some(db)) = (keep_days, &r.db) {
-                    prune(db, days, now_ms())?;
+                    r.not_before = now_ms();
                 }
                 a.on.store(true, Ordering::Relaxed);
             }
@@ -267,6 +285,18 @@ pub async fn activity_record(on: Option<bool>, keep_days: Option<u32>, app: AppH
                 r.stop(now_ms())?;
             }
             None => {}
+        }
+        if let Some(days) = keep_days {
+            r.keep_days = days;
+            match &r.db {
+                Some(_) => r.prune(now_ms())?,
+                None => {
+                    let path = db_path(&h)?;
+                    if path.exists() {
+                        prune(&open_db(&path)?, days, now_ms())?; // turned off still keeps no more than asked
+                    }
+                }
+            }
         }
         Ok(a.on.load(Ordering::Relaxed))
     })
@@ -294,8 +324,9 @@ pub async fn activity_focus(folder: Option<String>, app: AppHandle) -> Res<()> {
             return Ok(());
         }
         let mut r = a.rec.lock().unwrap();
-        let folder = folder.filter(|f| !f.is_empty());
-        r.set("focus", "", folder.as_deref().map(|f| (f, "")), now_ms())
+        r.focus = folder.filter(|f| !f.is_empty());
+        let focus = r.focus.clone();
+        r.set("focus", "", focus.as_deref().map(|f| (f, "")), now_ms())
     })
     .await
 }
@@ -404,8 +435,9 @@ pub async fn activity_clear(app: AppHandle) -> Res<()> {
     blocking(move || {
         let a = app.state::<Activity>();
         let mut r = a.rec.lock().unwrap();
-        r.open.clear();
+        r.open.clear(); // the next poll reopens what's still going (focus included) from now
         (r.record, r.keys, r.active, r.peak) = (0, 0, false, 0);
+        r.not_before = now_ms();
         let path = db_path(&app)?;
         match &r.db {
             Some(db) => db.execute_batch("DELETE FROM spans; DELETE FROM minutes;").map_err(err),
@@ -469,5 +501,33 @@ mod tests {
         assert_eq!(s.longest, Some((T + 100, T + 500)));
         assert_eq!(s.minutes[0].keys, 3);
         assert_eq!(s.days.iter().map(|d| d.agent).sum::<i64>(), IDLE);
+    }
+
+    #[test]
+    fn a_sleep_soon_after_typing_is_not_presence_and_the_folder_in_front_comes_back_after_it() {
+        let mut r = rec();
+        r.focus = Some("/repo".into());
+        r.poll(T + 30_000, &[], Input { last: T, since: T, keys: 1 }).unwrap(); // typed at T, lid shut after this poll
+        let woke = T + 180_000;
+        r.poll(woke, &[], Input { last: woke, since: T, keys: 1 }).unwrap(); // under IDLE since T, so `since` stayed T
+        assert_eq!(
+            spans(&r),
+            vec![("focus".into(), T + 30_000, T + 30_000), ("present".into(), T, T + 30_000), ("focus".into(), woke, woke), ("present".into(), woke, woke)]
+        );
+    }
+
+    #[test]
+    fn old_data_is_pruned_hourly_while_recording() {
+        let mut r = rec();
+        r.keep_days = 30;
+        let day = 86_400_000;
+        let db = r.db.as_ref().unwrap();
+        db.execute("INSERT INTO minutes (minute, keys, active, peak) VALUES (?1, 1, 1, 0)", [T - 31 * day]).unwrap();
+        r.pruned = T;
+        r.poll(T + HOUR - 1, &[], Input::default()).unwrap();
+        let count = |r: &Rec| r.db.as_ref().unwrap().query_row("SELECT COUNT(*) FROM minutes", [], |x| x.get::<_, i64>(0)).unwrap();
+        assert_eq!(count(&r), 1);
+        r.poll(T + HOUR, &[], Input::default()).unwrap();
+        assert_eq!(count(&r), 0);
     }
 }
