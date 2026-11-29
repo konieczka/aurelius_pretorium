@@ -1,10 +1,13 @@
 <script lang="ts">
   // Panes not on screen (minimized ones, and in Focus the others too), as chips in the workspace bar. Click one to
   // bring it up, middle-click to close it, right-click for both.
-  import { FileText, Globe, SquareTerminal } from "@lucide/svelte";
+  import { Database, FileText, GitCompare, Globe, NotebookPen, PenTool, SquareTerminal } from "@lucide/svelte";
+  import KindTile, { type TileState } from "./KindTile.svelte";
+  import { familyOf } from "./layout";
+  import { statusOf } from "./fleet";
   import { popupMenu } from "./contextMenu";
   import { app, closeTab, onScreen, restoreTab } from "./state.svelte";
-  import { activity, agentProvider } from "./agents.svelte";
+  import { activity, agentProvider, shells } from "./agents.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import { tabLabel } from "./Pane.svelte";
   import type { Tab } from "./layout";
@@ -17,6 +20,15 @@
     ]);
   }
 
+  // The same tiles as the panes' headers: a server parked here keeps its green badge, an agent its ring.
+  function tileOf(t: Tab) {
+    const s = t.kind === "term" ? shells.all[t.id] : undefined;
+    const agent = s ? s.agent : t.kind === "term" ? t.agent : undefined;
+    const family = familyOf(t, agent);
+    const state: TileState = family === "agent" ? (s?.agent ? statusOf(s) : "asleep") : s?.job ? "run" : app.dirty[t.id] ? "dirty" : activity[t.id] === "attention" ? "attention" : null;
+    return { family, state, agent };
+  }
+
   const parked = $derived.by(() => {
     const shown = new Set(onScreen().map((t) => t.id));
     return app.board.items.filter((t) => !shown.has(t.id));
@@ -26,14 +38,19 @@
 {#if parked.length}
   <div class="mindock glass">
     {#each parked as t (t.id)}
+      {@const k = tileOf(t)}
       <button title="{app.board.hidden.includes(t.id) ? 'Restore' : 'Show'} {tabLabel(t)}" onclick={() => restoreTab(t.id)} oncontextmenu={(e) => menu(e, t)} onauxclick={(e) => e.button === 1 && closeTab(t.id)}>
-        {#if t.kind === "term" && t.agent && agentProvider[t.agent]}
-          <span class="agent" class:working={activity[t.id] === "busy"}><ProviderIcon provider={agentProvider[t.agent]} size={12} /></span>
-        {:else if t.kind === "term"}<SquareTerminal size={12} strokeWidth={1.5} />
-        {:else if t.kind === "web"}<Globe size={12} strokeWidth={1.5} />
-        {:else}<FileText size={12} strokeWidth={1.5} />{/if}
+        <KindTile family={k.family} state={k.state} size={16}>
+          {#if k.family === "agent" && k.agent && agentProvider[k.agent]}<ProviderIcon provider={agentProvider[k.agent]} size={10} />
+          {:else if k.family === "process"}<SquareTerminal size={9} strokeWidth={1.75} />
+          {:else if k.family === "canvas"}<PenTool size={8} strokeWidth={1.75} />
+          {:else if t.kind === "web"}<Globe size={7} strokeWidth={2} />
+          {:else if t.kind === "db"}<Database size={7} strokeWidth={2} />
+          {:else if t.kind === "diff"}<GitCompare size={7} strokeWidth={2} />
+          {:else if t.kind === "file" && (!t.path || /\.(md|markdown)$/i.test(t.path))}<NotebookPen size={7} strokeWidth={2} />
+          {:else}<FileText size={7} strokeWidth={2} />{/if}
+        </KindTile>
         <span class="name">{tabLabel(t)}</span>
-        {#if activity[t.id] === "attention"}<span class="attention" title="Needs your attention"></span>{/if}
       </button>
     {/each}
   </div>
@@ -57,7 +74,7 @@
     display: flex;
     flex: none;
     align-items: center;
-    gap: 5px;
+    gap: 7px;
     max-width: 180px;
     height: 26px;
     padding: 0 9px;
@@ -78,33 +95,5 @@
   .name {
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .agent {
-    display: flex;
-  }
-  .agent.working :global(svg) {
-    animation: breathe 2.4s ease-in-out infinite;
-  }
-  @keyframes breathe {
-    0%,
-    100% {
-      opacity: 0.55;
-    }
-    50% {
-      opacity: 1;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .agent.working :global(svg) {
-      animation: none;
-    }
-  }
-  .attention {
-    flex: none;
-    width: 6px;
-    height: 6px;
-    border-radius: 9999px;
-    background: oklch(0.7 0.17 50);
-    box-shadow: 0 0 0 2px oklch(0.7 0.17 50 / 25%);
   }
 </style>

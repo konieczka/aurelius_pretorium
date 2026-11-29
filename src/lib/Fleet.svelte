@@ -5,7 +5,7 @@
   import { GitBranch, MessageCircleQuestion, ShieldQuestion, X } from "@lucide/svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import { agentProvider, shells } from "./agents.svelte";
-  import { byProject, fleetRows, fmtSpan, STATUSES, type Row, type Status } from "./fleet";
+  import { byProject, fleetRows, fmtSpan, nowLine, STATUSES, type Row, type Status } from "./fleet";
   import { providerName } from "./usageStats";
   import { app, ownerOf, refreshRepo, refreshRepoIfStale, reviewFolder } from "./state.svelte";
   import { popupMenu } from "./contextMenu";
@@ -66,7 +66,7 @@
   const state = (r: Row) => (r.since === null ? "not started" : `${{ attention: "waiting", busy: "working", idle: "idle", asleep: "" }[r.status]} ${fmtSpan(r.since)}`);
   // What it waits on you for: a prompt that's up, or (out of sight) a finished turn or a bell.
   const waitsFor = (r: Row) =>
-    r.asking === "approval" ? { icon: ShieldQuestion, text: "Waiting for your approval" } :
+    r.asking === "approval" ? { icon: ShieldQuestion, text: r.about ? `Allow ${r.about}` : "Waiting for your approval" } :
     r.asking === "question" ? { icon: MessageCircleQuestion, text: "Asking you a question" } :
     r.status === "attention" ? { icon: null, text: "Your turn" } :
     null;
@@ -120,6 +120,10 @@
             <span class="title">{n.title}</span>
             {#if r.ws}<span class="when">{when(r)}</span>
             {:else}<button class="end" onclick={() => end(r)} title="End this terminal" aria-label="End {n.title}"><X size={12} strokeWidth={1.5} /></button>{/if}
+            {#if !a && r.status === "busy" && r.doing}
+              {@const d = nowLine(r.doing)}
+              <span class="doing">{#if d.verb}<b>{d.verb}</b> <code>{d.what}</code>{:else}{d.what}{/if}</span>
+            {/if}
             {#if a}
               <span class="ask">
                 {#if a.icon}<a.icon size={12} strokeWidth={2} />{/if}{a.text}
@@ -411,8 +415,25 @@
     font-weight: 500;
   }
   .ask,
-  .loc {
+  .loc,
+  .doing {
     grid-column: 2 / -1;
+  }
+  /* What a working agent does now: its latest step, as in its pane's header */
+  .doing {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .doing b {
+    color: color-mix(in oklch, var(--gold), var(--foreground) 35%);
+    font-weight: 500;
+  }
+  .doing code {
+    font-size: 11px;
   }
   /* What it waits on you for: a prompt as a pill in ember, a finished turn as plain ember text */
   .ask {
@@ -420,6 +441,10 @@
     align-items: center;
     gap: 5px;
     justify-self: start;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
     color: var(--ember-ink);
     font-size: 12px;
     font-weight: 500;

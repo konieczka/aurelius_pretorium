@@ -301,6 +301,23 @@ fn pty_write(ptys: State<Ptys>, activity: State<activity::Activity>, id: String,
     s.input.send(data.into_bytes()).map_err(|_| "the shell has exited".into())
 }
 
+/// Allow or Deny the approval up in tab `id`'s agent, from its pane's header. Read off the screen again now: only if
+/// the same approval (`about`, as the header showed it) is still up, with a key that's sure to mean that answer.
+#[tauri::command]
+fn pty_answer(ptys: State<Ptys>, activity: State<activity::Activity>, id: String, allow: bool, about: Option<String>) -> Res<bool> {
+    let map = ptys.sessions.lock().unwrap();
+    let s = map.get(&id).ok_or("no such pty")?;
+    let mut o = s.out.lock().unwrap();
+    let Some(a) = o.signals.approval().filter(|a| about.is_some() && a.about == about) else { return Ok(false) };
+    let Some(keys) = answer_key(s.running.map(|(g, _)| g), &a, allow) else { return Ok(false) };
+    o.input = Some(Instant::now());
+    o.asks.typed();
+    activity.typed();
+    drop(o);
+    s.input.send(keys.as_bytes().to_vec()).map_err(|_| "the shell has exited")?;
+    Ok(true)
+}
+
 #[tauri::command]
 fn pty_resize(ptys: State<Ptys>, id: String, cols: u16, rows: u16) -> Res<()> {
     let map = ptys.sessions.lock().unwrap();
@@ -364,6 +381,17 @@ fn hang_up(mut s: Session) {
 /// Coding agent CLIs a terminal can run, by the command that starts them (Antigravity's is `agy`).
 const AGENTS: [&str; 6] = ["claude", "codex", "agy", "grok", "opencode", "muse"];
 
+/// Agents whose approval prompts `status::approval_in` is tested against: only theirs get Allow / Deny in the header.
+const ANSWERABLE: [&str; 2] = ["claude", "codex"];
+
+/// Whether `agent`'s approval `a` can be answered from the header with `key` (its allow or deny). It must be named:
+/// pty_answer tells it from a newer approval by `about`, and two unnamed ones would look the same.
+fn answer_key(agent: Option<&str>, a: &status::Approval, allow: bool) -> Option<&'static str> {
+    agent.filter(|g| ANSWERABLE.contains(g))?;
+    a.about.as_ref()?;
+    if allow { a.allow } else { a.deny }
+}
+
 /// The agent a process command line runs: its program, or the script given to an interpreter (npm installs such as
 /// Codex's are `node .../bin/codex`). Names may carry an extension or a version: claude.exe, codex.js, grok-1.0.50, or
 /// be the versioned binary a launcher script execs (muse-bin-1.4.7-R6101.1).
@@ -393,6 +421,8 @@ struct Shell {
     asking: Option<status::Ask>, // a prompt is up, waiting on the user
     since: u64,      // ms since the agent came or went, or started or stopped working
     doing: Option<String>, // the agent's latest step on screen (its pane's header)
+    about: Option<String>, // what the approval that's up asks to do (a command, or its question)
+    answerable: bool,      // that approval can be answered from the header (pty_answer)
     job: Option<String>,   // what runs in the foreground when it isn't an agent ("pnpm dev"); None at the prompt
 }
 
@@ -486,6 +516,7 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
         }
         let screen = agent.and_then(|_| o.signals.prompt());
         let doing = agent.and_then(|_| o.signals.doing());
+        let approval = agent.and_then(|_| o.signals.approval());
         let (asking, asked) = o.asks.check(screen);
         let busy = s.watch.step(now, agent, &o.signals.title, quiet, rang, asked);
         if let Some(cue) = s.watch.cue.take() {
@@ -501,6 +532,8 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
             asking,
             since: now.saturating_duration_since(s.watch.changed).as_millis() as u64,
             doing,
+            answerable: approval.as_ref().is_some_and(|a| answer_key(agent, a, true).is_some() && answer_key(agent, a, false).is_some()),
+            about: approval.and_then(|a| a.about),
             job: if agent.is_none() { commands.get(id).cloned() } else { None },
         });
     }
@@ -1350,7 +1383,7 @@ pub fn run() {
                 // has the keyboard: a page sees a key first and only what it leaves reaches the menu.
                 &Submenu::with_items(h, "File", true, &[
                     &item("key:t", "New Terminal", "CmdOrCtrl+T")?, &item("key:shift+t", "New Browser Tab", "CmdOrCtrl+Shift+T")?,
-                    &item("key:n", "New Note", "CmdOrCtrl+N")?, &P::separator(h)?,
+                    &item("key:n", "New Note", "CmdOrCtrl+N")?, &item("key:e", "New Canvas", "CmdOrCtrl+E")?, &P::separator(h)?,
                     &item("key:o", "Open Folder…", "CmdOrCtrl+O")?, &item("key:p", "Open Recent…", "CmdOrCtrl+P")?, &P::separator(h)?,
                     &item("key:w", "Close Pane", "CmdOrCtrl+W")?,
                 ])?,
@@ -1362,6 +1395,8 @@ pub fn run() {
                     &item("reload", "Reload", "CmdOrCtrl+R")?, &item("force-reload", "Force Reload", "CmdOrCtrl+Shift+R")?, &P::separator(h)?,
                     &item("key:b", "Toggle Sidebar", "CmdOrCtrl+B")?, &item("key:shift+y", "War Table", "CmdOrCtrl+Shift+Y")?, &P::separator(h)?,
                     &item("key:l", "Open Location", "CmdOrCtrl+L")?, &item("key:[", "Back", "CmdOrCtrl+[")?, &item("key:]", "Forward", "CmdOrCtrl+]")?, &P::separator(h)?,
+                    &item("key:shift+ArrowUp", "Focus Pane Above", "CmdOrCtrl+Shift+Up")?, &item("key:shift+ArrowDown", "Focus Pane Below", "CmdOrCtrl+Shift+Down")?,
+                    &item("key:shift+ArrowLeft", "Focus Pane on the Left", "CmdOrCtrl+Shift+Left")?, &item("key:shift+ArrowRight", "Focus Pane on the Right", "CmdOrCtrl+Shift+Right")?, &P::separator(h)?,
                     &item("zoom-reset", "Actual Size", "CmdOrCtrl+0")?, &item("zoom-in", "Zoom In", "CmdOrCtrl+=")?, &item("zoom-out", "Zoom Out", "CmdOrCtrl+-")?,
                 ])?,
                 &Submenu::with_items(h, "Window", true, &[&P::minimize(h, None)?, &P::fullscreen(h, None)?])?,
@@ -1431,7 +1466,7 @@ pub fn run() {
         .manage(activity::Activity::default())
         .manage(db::Dbs::default())
         .invoke_handler(tauri::generate_handler![
-            follow_cursor, mouse_down, pty_open, pty_write, pty_resize, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, activity::activity_record, activity::activity_ping, activity::activity_focus, activity::activity_stats, activity::activity_clear, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
+            follow_cursor, mouse_down, pty_open, pty_write, pty_answer, pty_resize, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, activity::activity_record, activity::activity_ping, activity::activity_focus, activity::activity_stats, activity::activity_clear, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
             web::web_show, web::web_hide, web::web_close, web::web_hide_all, web::web_navigate, web::web_go, web::web_reload, web::web_stop, web::web_focus, web::web_focused,
             logins::web_login_answer, logins::web_login_fill, logins::web_login_forget,
             forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set
@@ -1442,6 +1477,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_known_agents_named_approvals_are_answered() {
+        use super::{answer_key, status::Approval};
+        let named = Approval { about: Some("cargo test".into()), allow: Some("\r"), deny: Some("\x1b") };
+        assert_eq!(answer_key(Some("claude"), &named, true), Some("\r"));
+        assert_eq!(answer_key(Some("codex"), &named, false), Some("\x1b"));
+        assert_eq!(answer_key(Some("grok"), &named, true), None); // prompt keys not known
+        assert_eq!(answer_key(None, &named, true), None); // not an agent at all
+        assert_eq!(answer_key(Some("claude"), &Approval { about: None, ..named }, true), None);
+    }
+
     #[test]
     fn a_job_reads_as_typed() {
         assert_eq!(super::job_label("/usr/local/bin/node /opt/homebrew/bin/pnpm tauri dev"), "pnpm tauri dev");

@@ -303,3 +303,39 @@ export function migrate(root: Raw, minimized: Raw, focusedPane: Raw): { board: B
   for (const m of Array.isArray(minimized) ? minimized : []) if (isTab(m?.tab) && !retired(m.tab)) b.items.push(m.tab), b.hidden.push(m.tab.id);
   return { board: b, focused };
 }
+
+/** What a pane is, for its tile: each family has a shape of its own (KindTile). `agent`: the one running in a
+ * terminal now, if known (else the one it last had). */
+export type Family = "agent" | "process" | "document" | "canvas" | "window";
+export const familyOf = (t: Tab, agent: string | null | undefined = t.kind === "term" ? t.agent : undefined): Family =>
+  t.kind === "term" ? (agent ? "agent" : "process") :
+  t.kind === "web" || t.kind === "db" ? "window" :
+  t.kind === "file" && t.path.toLowerCase().endsWith(".excalidraw") ? "canvas" :
+  "document";
+
+/** A pane's place on screen, in px. */
+export type Rect = { id: string; x: number; y: number; w: number; h: number };
+export type Dir = "up" | "down" | "left" | "right";
+const SLACK = 2; // px of rounding: panes that share an edge (across the gutter) may overlap by a hair
+
+/** The pane ⇧⌘ + arrow moves the focus to, from `from`: of the panes past its edge that way, the closest ones that
+ * line up with it (overlap on the other axis) win, the one focused last (`recent`, latest first) first, then the one
+ * sharing most of the edge. If none line up, the nearest one diagonally. Undefined: nothing that way. */
+export function neighbor(rects: Rect[], from: string, dir: Dir, recent: string[] = []): string | undefined {
+  const f = rects.find((r) => r.id === from);
+  if (!f) return;
+  const across = dir === "left" || dir === "right";
+  const gap = (r: Rect) => (dir === "right" ? r.x - (f.x + f.w) : dir === "left" ? f.x - (r.x + r.w) : dir === "down" ? r.y - (f.y + f.h) : f.y - (r.y + r.h));
+  const overlap = (r: Rect) => (across ? Math.min(f.y + f.h, r.y + r.h) - Math.max(f.y, r.y) : Math.min(f.x + f.w, r.x + r.w) - Math.max(f.x, r.x));
+  const ahead = rects.filter((r) => r.id !== from && gap(r) >= -SLACK);
+  const lined = ahead.filter((r) => overlap(r) > SLACK);
+  if (lined.length) {
+    const near = Math.min(...lined.map(gap));
+    const seen = (r: Rect) => (recent.includes(r.id) ? recent.indexOf(r.id) : Infinity);
+    return lined.filter((r) => gap(r) <= near + SLACK).sort((a, b) => seen(a) - seen(b) || overlap(b) - overlap(a) || a.y - b.y || a.x - b.x)[0].id;
+  }
+  const mid = (r: Rect) => [r.x + r.w / 2, r.y + r.h / 2];
+  const [fx, fy] = mid(f);
+  const dist = (r: Rect) => Math.hypot(mid(r)[0] - fx, mid(r)[1] - fy);
+  return ahead.sort((a, b) => dist(a) - dist(b))[0]?.id;
+}
