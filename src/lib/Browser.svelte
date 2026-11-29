@@ -1,8 +1,9 @@
 <script module lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { allTabs, app, openBrowser } from "./state.svelte";
+  import { allTabs, app, load, openBrowser, store } from "./state.svelte";
   import * as L from "./layout";
+  import { remember, type Visit } from "./web";
 
   // The page is a native webview over the tab's body (the backend's web.rs), not part of this page: it's moved to
   // wherever the body is on screen, and hidden whenever something of ours has to show on top of it (a dragged tab's
@@ -59,6 +60,25 @@
   /** Back (-1) or forward (1). */
   export const browserGo = (id: string, delta: number) => invoke("web_go", { id, delta }).catch(() => {});
 
+  /** Workspace folder -> pages its browser tabs went to, newest first. Kept on this Mac only. */
+  export const history = $state(load<Record<string, Visit[]>>("webHistory", {}));
+  const saveHistory = () => store.set("webHistory", JSON.stringify(history));
+  function visit(url: string, title?: string) {
+    if (!/^https?:/.test(url) || !app.workspace) return;
+    history[app.workspace] = remember(history[app.workspace] ?? [], { url, title, at: Date.now() });
+    saveHistory();
+  }
+  export function forgetVisit(url: string) {
+    const ws = app.workspace;
+    if (!history[ws]) return;
+    history[ws] = history[ws].filter((v) => v.url !== url);
+    saveHistory();
+  }
+  export function clearHistory() {
+    delete history[app.workspace];
+    saveHistory();
+  }
+
   // Pages report where they are and what they're called, to every window: the one with the tab takes it.
   listen<{ id: string; url: string; title?: string; loading?: boolean; back?: boolean; forward?: boolean }>("web-state", ({ payload: p }) => {
     const t = webTab(p.id);
@@ -66,6 +86,7 @@
     if (p.url && p.url !== "about:blank") t.url = p.url;
     if (p.title !== undefined) t.title = p.title || undefined;
     if (p.loading !== undefined) loading[p.id] = p.loading;
+    if (p.loading === false || p.title) visit(t.url, t.title);
     if (p.back !== undefined) nav[p.id] = { back: p.back, forward: !!p.forward };
     // Off to another site: its icon isn't this one (it sends its own once it has loaded)
     if (p.loading && icons[p.id] && originOf(p.url) !== icons[p.id].origin) delete icons[p.id];
@@ -101,7 +122,8 @@
   import { ArrowLeft, ArrowRight, ExternalLink, Globe, KeyRound, RotateCw, X } from "@lucide/svelte";
   import { picking } from "./QuickPick.svelte";
   import { zoomLevel } from "./zoom";
-  import { hostOf, toUrl } from "./web";
+  import { hostOf, matches, toUrl } from "./web";
+  import BrowserStart, { servers, serverUrl } from "./BrowserStart.svelte";
   import { untrack } from "svelte";
 
   import type { Snippet } from "svelte";
@@ -154,7 +176,7 @@
     /** Show, place or hide the view where the body is now. True if that changed. */
     function place() {
       const r = view.getBoundingClientRect();
-      const shown = !!tab.url && !error && r.width > 0 && r.height > 0 && !app.dragging && !app.floating && !picking();
+      const shown = !!tab.url && !error && r.width > 0 && r.height > 0 && !app.dragging && !app.floating && !picking() && !suggesting;
       const z = zoomLevel(); // CSS px × zoom = the window's logical px
       // Until the view exists a new address has to reach it too
       const key = shown ? [r.left, r.top, r.width, r.height, z, created ? "" : tab.url].join() : "";
@@ -188,13 +210,13 @@
   });
   // What else decides whether it's shown, and where
   $effect(() => {
-    void [tab.url, error, app.dragging, app.floating, picking()];
+    void [tab.url, error, app.dragging, app.floating, picking(), suggesting];
     kick();
   });
 
-  function go() {
-    const url = toUrl(address);
+  function go(url = toUrl(address)) {
     if (!url) return;
+    address = url;
     editing = false;
     error = "";
     input.blur();
@@ -207,12 +229,48 @@
     }
   }
 
+  // What's typed, matched against this workspace's pages and servers: the address bar's list, under it
+  type Pick = { url: string; label: string; detail: string; kind: "go" | "recent" | "server" };
+  const picks = $derived.by((): Pick[] => {
+    const q = address.trim();
+    if (!editing || !q) return [];
+    const url = toUrl(q);
+    const out: Pick[] = url ? [{ url, label: q, detail: url.startsWith("https://www.google.com/search") ? "Search" : "Go to", kind: "go" }] : [];
+    for (const v of matches(q, history[app.workspace] ?? []).slice(0, 6))
+      if (v.url !== url) out.push({ url: v.url, label: v.title || hostOf(v.url), detail: v.url.replace(/^https?:\/\//, ""), kind: "recent" });
+    const { here, others } = servers(app.workspace);
+    const ql = q.toLowerCase().replace(/^(https?:\/\/)?localhost:?/, "");
+    for (const s of [...here, ...others].filter((s) => ql && (String(s.port).startsWith(ql) || s.name.toLowerCase().includes(ql))).slice(0, 4))
+      out.push({ url: serverUrl(s), label: `:${s.port}  ${s.name}`, detail: s.hint, kind: "server" });
+    return out;
+  });
+  // Only "Go to" what's typed is no list worth hiding the page for
+  const suggesting = $derived(picks.length > 1);
+  let sel = $state(0);
+
+  /** In this tab, or (`beside`) a tab next to it. */
+  function open(url: string, beside = false) {
+    if (!beside) return go(url);
+    editing = false;
+    address = tab.url;
+    input.blur();
+    openBrowser(url, id);
+  }
+
   function key(e: KeyboardEvent) {
-    if (e.key === "Enter") go();
+    const p = suggesting ? picks[sel] : undefined;
+    if (e.key === "Enter") p ? open(p.url, e.metaKey) : go();
     else if (e.key === "Escape") {
       editing = false;
       address = tab.url;
       input.blur();
+    } else if (suggesting && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      sel = (sel + (e.key === "ArrowDown" ? 1 : picks.length - 1)) % picks.length;
+    } else if (p?.kind === "recent" && e.key === "Backspace" && e.shiftKey) {
+      e.preventDefault();
+      forgetVisit(p.url);
+      sel = Math.min(sel, picks.length - 2);
     }
   }
 
@@ -250,7 +308,11 @@
       placeholder="Search or enter an address"
       spellcheck="false"
       autocomplete="off"
-      oninput={() => (editing = true)}
+      oninput={() => ((editing = true), (sel = 0))}
+      role="combobox"
+      aria-expanded={suggesting}
+      aria-controls="picks-{id}"
+      aria-activedescendant={suggesting ? `pick-${id}-${sel}` : undefined}
       onfocus={() => input.select()}
       onblur={() => (editing = false)}
       onkeydown={key}
@@ -292,7 +354,30 @@
     {#if error}
       <p class="note">{error}</p>
     {:else if !tab.url}
-      <p class="note"><Globe size={28} strokeWidth={1.25} />Search or enter an address <kbd>⌘L</kbd></p>
+      <BrowserStart {open} />
+    {/if}
+    {#if suggesting}
+      <!-- mousedown would blur the address bar, closing the list before the click lands -->
+      <ul class="picks" id="picks-{id}" role="listbox" aria-label="Suggestions">
+        {#each picks as p, i (p.kind + p.url)}
+          <!-- svelte-ignore a11y_click_events_have_key_events (the address bar, a combobox, has the keys: ↑↓ ↵) -->
+          <li
+            id="pick-{id}-{i}"
+            role="option"
+            aria-selected={i === sel}
+            class:sel={i === sel}
+            onmousedown={(e) => e.preventDefault()}
+            onclick={(e) => open(p.url, e.metaKey)}
+            onmousemove={() => (sel = i)}
+          >
+            {#if p.kind === "server"}<span class="dot" aria-hidden="true"></span>{:else if p.kind === "go"}<Globe size={13} strokeWidth={1.5} />{:else}<span class="mark" aria-hidden="true">{hostOf(p.url)[0]?.toUpperCase()}</span>{/if}
+            <span class="label" class:mono={p.kind === "server"}>{p.label}</span>
+            <span class="detail">{p.detail}</span>
+          </li>
+          {#if i === 0 && p.kind === "go"}<li class="sep" role="presentation"></li>{/if}
+        {/each}
+        <li class="keys" role="presentation"><kbd>↑↓</kbd> choose <kbd>⌘↵</kbd> open beside <kbd>⇧⌫</kbd> forget <kbd>esc</kbd> back to the page</li>
+      </ul>
     {/if}
   </div>
 </div>
@@ -419,6 +504,95 @@
     position: relative;
     flex: 1;
     min-height: 0;
+  }
+  .picks {
+    position: absolute;
+    z-index: 2;
+    top: 6px;
+    left: 8px;
+    right: 8px;
+    margin: 0;
+    padding: 6px;
+    list-style: none;
+    border-radius: var(--r-float);
+    background: var(--popover);
+    backdrop-filter: var(--blur-float);
+    box-shadow: var(--sh-float);
+  }
+  .picks li[role="option"] {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--radius-md);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .picks li.sel {
+    background: var(--gold-soft);
+  }
+  .picks li > :global(svg) {
+    flex: none;
+    color: var(--muted-foreground);
+  }
+  .picks .label {
+    flex: none;
+    max-width: 50%;
+    overflow: hidden;
+    white-space: pre;
+    text-overflow: ellipsis;
+  }
+  .picks .mono {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+  }
+  .picks .detail {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+  .picks .mark {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    background: var(--muted);
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+  }
+  .picks .dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    margin: 0 4px;
+    border-radius: 50%;
+    background: var(--diff-add-gutter);
+  }
+  .picks .sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--border);
+  }
+  .picks .keys {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 8px 10px 2px;
+    margin-top: 4px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .picks .keys kbd:not(:first-child) {
+    margin-left: 8px;
   }
   .note {
     display: flex;

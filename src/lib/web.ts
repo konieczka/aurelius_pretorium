@@ -21,3 +21,24 @@ export function hostOf(url: string): string {
     return url;
   }
 }
+
+/** A page visited in a workspace, for the start page and the address bar's suggestions. */
+export type Visit = { url: string; title?: string; at: number };
+
+const pageKey = (url: string) => {
+  const u = URL.parse(url);
+  return u ? u.origin + u.pathname + u.search : url;
+};
+
+/** `list` with `v` first: one row per page (a reload or a #fragment adds none), keeping a title it had, at most `max`. */
+export function remember(list: Visit[], v: Visit, max = 30): Visit[] {
+  const key = pageKey(v.url);
+  const old = list.find((e) => pageKey(e.url) === key);
+  return [{ ...v, title: v.title || old?.title }, ...list.filter((e) => e !== old)].slice(0, max);
+}
+
+/** Visits whose title or address has `query` in it (any case). */
+export function matches(query: string, list: Visit[]): Visit[] {
+  const q = query.trim().toLowerCase();
+  return q ? list.filter((e) => e.url.toLowerCase().includes(q) || !!e.title?.toLowerCase().includes(q)) : [];
+}
