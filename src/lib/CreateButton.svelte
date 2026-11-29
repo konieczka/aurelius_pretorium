@@ -85,6 +85,16 @@
   let layer: HTMLElement;
   let hit = $state<Hit | null>(null);
   let w = $state(0), h = $state(0);
+  // The ghost waits until the pointer stays on one spot (the same pane edge) a while: shown at once it's distracting.
+  const SETTLE = 1200; // ms
+  const spotKey = $derived(hit ? `${hit.spot.id}:${hit.spot.side}` : "");
+  let settled = $state(false);
+  $effect(() => {
+    settled = false;
+    if (!spotKey) return;
+    const t = setTimeout(() => (settled = true), SETTLE);
+    return () => clearTimeout(t);
+  });
 
   /** What the pointer at (x, y) in the area points at, if anything. */
   function look(x: number, y: number): Hit | null {
@@ -224,7 +234,7 @@
 <svelte:window onkeydowncapture={key} onpointerdown={(e) => open && !layer.contains(e.target as Node) && close()} />
 
 <div class="layer" bind:this={layer} bind:clientWidth={w} bind:clientHeight={h}>
-  {#if hit && !empty}
+  {#if hit && !empty && (settled || open)}
     {@const g = hit.ghost}
     <div class="ghost" style:left="{g.x}px" style:top="{g.y}px" style:width="{g.w}px" style:height="{g.h}px"><span>{hit.label}</span></div>
   {/if}
