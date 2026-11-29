@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inDrawer } from "./drawerView.svelte";
   import { RotateCw, TrendingDown, TrendingUp, TriangleAlert, X } from "@lucide/svelte";
   import Activity from "./Activity.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
@@ -29,13 +30,13 @@
   const dayLabel = (t: number) => new Date(t).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape" && !e.defaultPrevented && !(e.target as Element).closest?.("input, textarea")) closeUsage();
+    if (e.key === "Escape" && !e.defaultPrevented && inDrawer() && !(e.target as Element).closest?.("input, textarea")) closeUsage();
   }
 </script>
 
 <svelte:window onkeydown={onKey} />
 
-<div class="usage slab">
+<div class="usage">
   <div class="page">
     <header>
       <div>
@@ -176,10 +177,9 @@
 </div>
 
 <style>
-  /* Plane 2: a slab, like the panes it stands in for */
+  /* Fills the right drawer, which is the slab */
   .usage {
-    grid-column: 2;
-    grid-row: 2;
+    height: 100%;
     min-width: 0;
     overflow: auto;
     /* Room for the scrollbar on both sides, so the column stays centred (and as wide) whether or not it scrolls */

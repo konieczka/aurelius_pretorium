@@ -9,7 +9,7 @@ import { closeMcp } from "./mcpView.svelte";
 import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 
-// The Skills view stands in for this window's panes while open, like Usage and Agents (they take turns). Per window, not saved.
+// The Skills view opens in the right drawer, beside the panes, taking turns with the other drawer views. Per window, not saved.
 export const skills = $state({
   open: false,
   scan: null as Scan | null,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inDrawer } from "./drawerView.svelte";
   import { FileCode, Lock, RefreshCw, RotateCcw, TriangleAlert, X } from "@lucide/svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import ConfigDoc from "./ConfigDoc.svelte";
@@ -75,14 +76,14 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (e.key !== "Escape" || e.defaultPrevented || !inDrawer()) return;
     if (!(e.target as Element).closest?.("input, textarea, select, .cm-editor")) closeAgents();
   }
 </script>
 
 <svelte:window onkeydown={onKey} onfocus={reload} />
 
-<div class="agents slab">
+<div class="agents">
   <div class="page">
     <header>
       <div>
@@ -230,10 +231,9 @@
 
 <style>
   /* Header fixed; the list and the selected agent scroll on their own */
-  /* Plane 2: a slab, like the panes it stands in for */
+  /* Fills the right drawer, which is the slab */
   .agents {
-    grid-column: 2;
-    grid-row: 2;
+    height: 100%;
     min-width: 0;
     min-height: 0;
     overflow: hidden;

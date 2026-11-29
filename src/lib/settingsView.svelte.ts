@@ -5,7 +5,7 @@ import { closeMcp } from "./mcpView.svelte";
 import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 
-// The Settings view stands in for this window's panes while open, taking turns with Usage, Skills and Agents.
+// The Settings view opens in the right drawer, beside the panes, taking turns with the other drawer views.
 // Per window, not saved.
 export const settings = $state({ open: false });
 

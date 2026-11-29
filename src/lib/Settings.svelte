@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inDrawer } from "./drawerView.svelte";
   import { Check, Monitor, Moon, Sun, X } from "@lucide/svelte";
   import { activity, clearActivity, setKeepDays, setRecording } from "./activityView.svelte";
   import { closeSettings } from "./settingsView.svelte";
@@ -21,13 +22,13 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape" && !e.defaultPrevented && !(e.target as Element).closest?.("input, textarea")) closeSettings();
+    if (e.key === "Escape" && !e.defaultPrevented && inDrawer() && !(e.target as Element).closest?.("input, textarea")) closeSettings();
   }
 </script>
 
 <svelte:window onkeydown={onKey} />
 
-<div class="settings slab">
+<div class="settings">
   <div class="page">
     <header>
       <div>
@@ -138,10 +139,9 @@
 </div>
 
 <style>
-  /* Plane 2: a slab, like the panes it stands in for */
+  /* Fills the right drawer, which is the slab */
   .settings {
-    grid-column: 2;
-    grid-row: 2;
+    height: 100%;
     min-width: 0;
     overflow: auto;
     /* Room for the scrollbar on both sides, so the column stays centred (and as wide) whether or not it scrolls */

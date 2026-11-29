@@ -488,7 +488,7 @@
   /* The table, and the side terminal beside it when an agent's is open */
   .war-shell {
     /* Plane 2: a slab standing in for the panes, as Usage does */
-    grid-column: 2;
+    grid-column: 3;
     grid-row: 2;
     display: flex;
     gap: var(--gap);

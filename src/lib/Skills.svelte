@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inDrawer } from "./drawerView.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { ask, message } from "@tauri-apps/plugin-dialog";
   import { Link2, Plus, RefreshCw, Search, Trash2, TriangleAlert, Unlink, X } from "@lucide/svelte";
@@ -113,7 +114,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (e.key !== "Escape" || e.defaultPrevented || !inDrawer()) return;
     if (skills.creating) skills.creating = null;
     else if (!(e.target as Element).closest?.("input, textarea")) closeSkills();
   }
@@ -121,7 +122,7 @@
 
 <svelte:window onkeydown={onKey} onfocus={reload} />
 
-<div class="skills slab">
+<div class="skills">
   <div class="page">
     <header>
       <div>
@@ -308,10 +309,9 @@
 
 <style>
   /* Header fixed; the list and the selected skill scroll on their own */
-  /* Plane 2: a slab, like the panes it stands in for */
+  /* Fills the right drawer, which is the slab */
   .skills {
-    grid-column: 2;
-    grid-row: 2;
+    height: 100%;
     min-width: 0;
     min-height: 0;
     overflow: hidden;

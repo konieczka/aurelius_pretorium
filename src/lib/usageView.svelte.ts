@@ -7,7 +7,7 @@ import { closeMcp } from "./mcpView.svelte";
 import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 
-// The Usage view stands in for this window's panes while open (they stay mounted underneath), taking turns with Skills and Agents. Per window, not saved.
+// The Usage view opens in the right drawer, beside the panes, taking turns with the other drawer views. Per window, not saved.
 export const usage = $state({
   open: false,
   days: 7 as 7 | 30 | 90,

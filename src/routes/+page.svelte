@@ -22,24 +22,21 @@
   import { browserGo, focusAddress } from "$lib/Browser.svelte";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import * as L from "$lib/layout";
-  import Usage from "$lib/Usage.svelte";
-  import { closeUsage, toggleUsage, usage, warmUsage } from "$lib/usageView.svelte";
-  import Skills from "$lib/Skills.svelte";
-  import Mcp from "$lib/Mcp.svelte";
-  import { closeMcp, mcp, toggleMcp } from "$lib/mcpView.svelte";
-  import { closeSkills, saveSkill, skills, toggleSkillMode, toggleSkills } from "$lib/skillsView.svelte";
-  import AgentSettings from "$lib/AgentSettings.svelte";
-  import { agents, closeAgents, saveAgentFile, toggleAgents } from "$lib/agentsView.svelte";
+  import { toggleUsage, warmUsage } from "$lib/usageView.svelte";
+  import { toggleMcp } from "$lib/mcpView.svelte";
+  import { saveSkill, skills, toggleSkillMode, toggleSkills } from "$lib/skillsView.svelte";
+  import { agents, saveAgentFile, toggleAgents } from "$lib/agentsView.svelte";
   import Fleet from "$lib/Fleet.svelte";
   import Infra, { infra, refreshInfra, serverCount, watchInfra } from "$lib/Infra.svelte";
   import NewAgent from "$lib/NewAgent.svelte";
   import GalleyIcon from "$lib/GalleyIcon.svelte";
-  import Settings from "$lib/Settings.svelte";
+  import Drawer from "$lib/Drawer.svelte";
+  import { DRAWER_W, DRAWER_WIDE_W, drawer, drawerOpen, inDrawer, closeDrawerView } from "$lib/drawerView.svelte";
   import WarTable from "$lib/WarTable.svelte";
   import { closeDock, closeWar, toggleWar, war } from "$lib/warView.svelte";
   import { closeForum, forum } from "$lib/forumView.svelte";
   import Forum from "$lib/Forum.svelte";
-  import { closeSettings, settings, toggleSettings } from "$lib/settingsView.svelte";
+  import { toggleSettings } from "$lib/settingsView.svelte";
   import {
     app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, newCanvas, moveFocus, noteFocus, showHints, openBrowser, refreshRepo, repoKey, scopeDir, setFollow, setPreset, setScope, startCreate, toggleFleet, toggleSidebar,
     isShown, showMode, sidebarModes, toggleSidebarRows, toggleUnfold, type SidebarMode,
@@ -134,7 +131,10 @@
       // ⌘= / ⌘- / ⌘0 are View menu shortcuts; ⌘+ (⇧=) doesn't match the menu's key equivalent.
       k === "+" ? () => zoom(0.1) :
       k === "," ? toggleSettings :
-      k === "w" && settings.open ? closeSettings :
+      // In the drawer ⌘W closes its view and ⌘S / ⌘E are the view's (or nothing); elsewhere they go to the panes
+      k === "w" && inDrawer() ? closeDrawerView :
+      k === "s" && inDrawer() ? (skills.open ? saveSkill : agents.open ? saveAgentFile : null) :
+      k === "e" && !e.shiftKey && inDrawer() ? (skills.open ? toggleSkillMode : null) :
       k === "o" ? pickFolder :
       k === "p" ? openRecent :
       !app.workspace ? null :
@@ -142,21 +142,14 @@
       k === "g" && e.shiftKey ? () => showMode("git", false, true) :
       k === "b" && !e.shiftKey ? toggleSidebar :
       k === "u" && e.shiftKey ? toggleUsage :
-      k === "w" && usage.open ? closeUsage :
       k === "k" && e.shiftKey ? toggleSkills :
-      k === "w" && skills.open ? closeSkills :
-      k === "s" && skills.open ? saveSkill :
-      k === "e" && skills.open ? toggleSkillMode :
       k === "m" && e.shiftKey ? toggleMcp :
-      k === "w" && mcp.open ? closeMcp :
       k === "a" && e.shiftKey ? toggleAgents :
-      k === "w" && agents.open ? closeAgents :
       k === "j" && e.shiftKey ? toggleFleet :
       k === "y" && e.shiftKey ? toggleWar :
       k === "w" && (war.open || forum.open) && war.dock ? closeDock :
       k === "w" && war.open ? closeWar :
       k === "w" && forum.open ? closeForum :
-      k === "s" && agents.open ? saveAgentFile :
       // ⌥⌘0…5: Custom, then the layout presets (by key position: ⌥ turns the digits into other characters)
       e.altKey && /^Digit[0-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1] ?? "custom") :
       // ⇧⌘ + arrows: focus the pane that way, from any pane (terminals pass ⌘ keys on; editors' select-to-edge loses out)
@@ -235,7 +228,7 @@
 {/snippet}
 
 {#if app.workspace}
-  <div class="app" class:collapsed={!app.sidebarOpen} style:--sidebar-width={width}>
+  <div class="app" class:collapsed={!app.sidebarOpen} class:drawer-open={drawerOpen()} style:--sidebar-width={width} style:--drawer-target="min({drawer.wide ? DRAWER_WIDE_W : DRAWER_W}px, 55vw)">
     <WorkspaceBar />
     <aside class="glass" inert={!app.sidebarOpen} onpointerdown={() => (app.treeFocused = true)}>
       <header>
@@ -283,9 +276,10 @@
         {/each}
       </div>
     </aside>
-    <!-- The Usage, Skills, MCP, Agents, Settings and War Table views stand in for the panes; they stay mounted (terminals keep running) -->
-    <main class:away={usage.open || skills.open || mcp.open || agents.open || settings.open || war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /></main>
-    {#if usage.open}<Usage />{:else if skills.open}<Skills />{:else if mcp.open}<Mcp />{:else if agents.open}<AgentSettings />{:else if settings.open}<Settings />{:else if war.open}<WarTable />{:else if forum.open}<Forum />{/if}
+    <!-- The War Table and Forum stand in for the panes; they stay mounted (terminals keep running). The other views open in the drawer beside them. -->
+    <main class:away={war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /></main>
+    {#if drawerOpen()}<Drawer />{/if}
+    {#if war.open}<WarTable />{:else if forum.open}<Forum />{/if}
     </div>
   <QuickPick />
   <Toast />
@@ -305,20 +299,28 @@
   .app {
     --sidebar-width: 264px;
     display: grid;
-    grid-template-columns: var(--sidebar-width) 1fr;
+    /* sidebar, gutter, board, gutter, drawer: the gutters are tracks so each closes with its own column */
+    --drawer-target: 460px;
+    --gap-l: var(--gap);
+    --gap-r: 0px;
+    --drawer-width: 0px;
+    grid-template-columns: var(--sidebar-width) var(--gap-l) minmax(0, 1fr) var(--gap-r) var(--drawer-width);
     grid-template-rows: auto minmax(0, 1fr);
-    column-gap: var(--gap);
     box-sizing: border-box;
     height: 100vh;
     padding: 0 var(--gap) var(--gap);
-    transition: grid-template-columns var(--dur-base) var(--ease-standard), column-gap var(--dur-base) var(--ease-standard);
+    transition: grid-template-columns var(--dur-base) var(--ease-standard);
   }
   /* The column animates to 0; the sidebar keeps its width inside so its contents don't reflow while sliding */
   .app.collapsed {
-    grid-template-columns: 0 1fr;
-    column-gap: 0;
+    grid-template-columns: 0 0 minmax(0, 1fr) var(--gap-r) var(--drawer-width);
+  }
+  .app.drawer-open {
+    --gap-r: var(--gap);
+    --drawer-width: var(--drawer-target);
   }
   aside {
+    grid-column: 1;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -496,6 +498,8 @@
     box-shadow: inset 0 0 0 1px var(--gold-ring);
   }
   main {
+    grid-column: 3;
+    grid-row: 2;
     position: relative;
     min-width: 0;
     min-height: 0;

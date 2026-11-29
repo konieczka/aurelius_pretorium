@@ -9,7 +9,7 @@ import { closeMcp } from "./mcpView.svelte";
 import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 
-// The Agents view stands in for this window's panes while open, like Usage and Skills (they take turns). Per window,
+// The Agents view opens in the right drawer, beside the panes, taking turns with the other drawer views. Per window,
 // not saved.
 export const agents = $state({
   open: false,
