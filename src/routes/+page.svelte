@@ -14,7 +14,7 @@
   import WorkspaceBar from "$lib/WorkspaceBar.svelte";
   import RepoList from "$lib/RepoList.svelte";
   import { refreshRepos, repos, summary, watchRepos } from "$lib/repos.svelte";
-  import { initWorkspaces, openFolder, pickFolder, save } from "$lib/workspaces.svelte";
+  import { createBoard, initWorkspaces, moveFocusedToBoard, openFolder, pickFolder, save, stepBoard, ws } from "$lib/workspaces.svelte";
   import { initUpdates } from "$lib/updates";
   import { shells, watchAgents } from "$lib/agents.svelte";
   import { changeCount, git, pull, push, refreshGit, watchGit } from "$lib/GitPanel.svelte";
@@ -150,6 +150,10 @@
       k === "w" && (war.open || forum.open) && war.dock ? closeDock :
       k === "w" && war.open ? closeWar :
       k === "w" && forum.open ? closeForum :
+      // Boards: ⌘1…9 the active workspace's nth, ⌃⌘←/→ the one before or after, ⌃⇧⌘←/→ the focused pane there, ⌥⌘N a new one
+      !e.altKey && !e.ctrlKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code) ? () => stepBoard(0, +e.code.slice(5)) :
+      e.ctrlKey && !e.altKey && (k === "arrowleft" || k === "arrowright") ? () => (e.shiftKey ? moveFocusedToBoard : stepBoard)(k === "arrowleft" ? -1 : 1) :
+      e.altKey && !e.shiftKey && e.code === "KeyN" ? () => createBoard(ws.active) :
       // ⌥⌘0…5: Custom, then the layout presets (by key position: ⌥ turns the digits into other characters)
       e.altKey && /^Digit[0-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1] ?? "custom") :
       // ⇧⌘ + arrows: focus the pane that way, from any pane (terminals pass ⌘ keys on; editors' select-to-edge loses out)

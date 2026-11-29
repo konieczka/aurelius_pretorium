@@ -135,6 +135,11 @@ function otherWins(): [string, B.Win][] {
 
 /** Label of the other window showing board `board`, if any. */
 export const ownerWindow = (board: string) => B.ownerOf(otherWins(), board);
+/** How the window `label` is called: Window 1 is the main one, the others numbered in label order. */
+export function windowNumber(label: string) {
+  const labels = [...new Set(["main", win.label, ...otherWins().map(([l]) => l)])].sort((a, b) => (a === "main" ? -1 : b === "main" ? 1 : a.localeCompare(b)));
+  return labels.indexOf(label) + 1;
+}
 /** Labels of the other windows that have workspace `id` open (on any of its boards). */
 export const windowsOf = (id: string) => otherWins().flatMap(([label, w]) => (w.open.includes(id) ? [label] : []));
 /** Whether this window shows board `board` (in any of its workspace tabs). */
@@ -420,6 +425,23 @@ export function moveTabTo(tabId: string, to: string) {
   ws.open.push(id);
   if (draft !== undefined) queueDraft(tab.id, draft);
   save();
+}
+
+/** The active workspace's board `delta` places from the one shown (wrapping), or its `n`th (1-based) with `n`. */
+function boardBy(delta: number, n?: number) {
+  const bs = boardsOf(ws.active);
+  const i = n !== undefined ? n - 1 : (bs.findIndex((b) => b.id === current()) + delta + bs.length) % bs.length;
+  return bs[i]?.id;
+}
+/** ⌘1–9 (`n`) and ⌃⌘←/→ (`delta`): show that board (or bring up the window that has it). */
+export function stepBoard(delta: number, n?: number) {
+  const b = boardBy(delta, n);
+  if (b && b !== current()) openBoard(b);
+}
+/** ⌃⇧⌘←/→: move the focused pane to the board before or after this one. */
+export function moveFocusedToBoard(delta: number) {
+  const b = boardBy(delta);
+  if (b && b !== current() && app.focused) moveTabToBoard(app.focused, b);
 }
 
 /** Move a tab of the board shown to another board of its workspace ("" = a new one, left in the background). */
