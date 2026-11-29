@@ -150,7 +150,7 @@ const spare = (id: string, but = "") => (metaOf(id) ? B.pickBoard(metaOf(id)!, (
 
 /** Board `board` as it is now, wherever: shown or held here, or in storage (another window's, which saves it on every
  * change, or a free one's). */
-function layoutOf(board: string): Layout | null {
+export function layoutOf(board: string): Layout | null {
   if (board && board === current()) return snapshot();
   return held.get(board) ?? loadLayout(board);
 }
@@ -450,6 +450,30 @@ export function moveTabToBoard(tabId: string, board: string) {
   const target = board || addBoard(ws.active);
   const t = take(tabId);
   if (t) deliver(ws.active, t.tab, t.draft, target);
+}
+
+/** Move tab `tabId` from board `from` to board `to`, of any workspace (the overview's drag). A board another window
+ * shows can't give one up from here: that window writes it. */
+export function moveTabBetween(tabId: string, from: string, to: string) {
+  if (from === to || ownerWindow(from)) return;
+  let moved: { tab: L.Tab; draft?: string } | null = null;
+  if (from === current()) moved = take(tabId);
+  else {
+    const l = layoutOf(from);
+    const f = l && L.findTab(l.board, tabId);
+    if (!l || !f) return;
+    const tab = $state.snapshot(f) as L.Tab;
+    const draft = l.drafts?.[tabId] ?? (tab.kind === "file" ? draftOf(tabId) : undefined);
+    const next = L.remove(l.board, tabId);
+    if (l.focused === tabId) l.focused = next;
+    if (held.has(from)) dispose(tab, false); // its view lives in this window
+    else {
+      if (l.drafts) delete l.drafts[tabId];
+      store.set("board:" + from, stored(l));
+    }
+    moved = { tab, draft };
+  }
+  if (moved) deliver(workspaceOfBoard(to), moved.tab, moved.draft, to);
 }
 
 /** Persist board `board` (shown or held here) with its unsaved editor text, so whichever window shows it next gets

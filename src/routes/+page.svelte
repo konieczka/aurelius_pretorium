@@ -5,6 +5,7 @@
   import Board from "$lib/Board.svelte";
   import { made, quickAgent } from "$lib/CreateButton.svelte";
   import QuickPick, { pick } from "$lib/QuickPick.svelte";
+  import BoardsOverview, { toggleOverview } from "$lib/BoardsOverview.svelte";
   import Toast from "$lib/Toast.svelte";
   import Notices from "$lib/Notices.svelte";
   import RecordNotice from "$lib/RecordNotice.svelte";
@@ -154,6 +155,7 @@
       !e.altKey && !e.ctrlKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code) ? () => stepBoard(0, +e.code.slice(5)) :
       e.ctrlKey && !e.altKey && (k === "arrowleft" || k === "arrowright") ? () => (e.shiftKey ? moveFocusedToBoard : stepBoard)(k === "arrowleft" ? -1 : 1) :
       e.altKey && !e.shiftKey && e.code === "KeyN" ? () => createBoard(ws.active) :
+      k === "b" && e.shiftKey ? toggleOverview :
       // ⌥⌘0…5: Custom, then the layout presets (by key position: ⌥ turns the digits into other characters)
       e.altKey && /^Digit[0-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1] ?? "custom") :
       // ⇧⌘ + arrows: focus the pane that way, from any pane (terminals pass ⌘ keys on; editors' select-to-edge loses out)
@@ -286,6 +288,7 @@
     {#if war.open}<WarTable />{:else if forum.open}<Forum />{/if}
     </div>
   <QuickPick />
+  <BoardsOverview />
   <Toast />
   <Notices />
   <RecordNotice />
