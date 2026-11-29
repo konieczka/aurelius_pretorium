@@ -9,8 +9,8 @@ const shell = (more: Partial<Shell>): Shell => ({ agent: "claude", quiet: null, 
 test("one row per agent, most urgent first", () => {
   const rows = fleetRows(
     [
-      { id: "w1", tabs: [term("idle"), term("plain"), term("busy"), { id: "f", kind: "file", path: "/p/a" }] },
-      { id: "w2", tabs: [term("asleep", { agent: "codex" }), term("waiting", { name: "Mine" })] },
+      { id: "w1", board: "b1", tabs: [term("idle"), term("plain"), term("busy"), { id: "f", kind: "file", path: "/p/a" }] },
+      { id: "w2", board: "b2", tabs: [term("asleep", { agent: "codex" }), term("waiting", { name: "Mine" })] },
     ],
     {
       idle: shell({ title: "✳ Fix the bug", since: 5000 }),
@@ -28,10 +28,12 @@ test("one row per agent, most urgent first", () => {
     ["asleep", "asleep", "w2", ""],
   ]);
   expect(rows.find((r) => r.id === "asleep")?.agent).toBe("codex");
+  expect(rows.find((r) => r.id === "asleep")?.board).toBe("b2"); // rows know their board
+  expect(rows.find((r) => r.id === "lost")?.board).toBeNull();
 });
 
 test("a prompt that's up needs you, even under a spinner", () => {
-  const rows = fleetRows([{ id: "w", tabs: [term("a"), term("b")] }], { a: shell({ busy: true, since: 5 }), b: shell({ busy: true, asking: "approval", since: 9 }) });
+  const rows = fleetRows([{ id: "w", board: "b", tabs: [term("a"), term("b")] }], { a: shell({ busy: true, since: 5 }), b: shell({ busy: true, asking: "approval", since: 9 }) });
   expect(rows.map((r) => [r.id, r.status, r.asking])).toEqual([
     ["b", "attention", "approval"],
     ["a", "busy", null],
@@ -39,7 +41,7 @@ test("a prompt that's up needs you, even under a spinner", () => {
 });
 
 test("a shell whose agent quit drops the saved one", () => {
-  expect(fleetRows([{ id: "w", tabs: [term("t", { agent: "claude" })] }], { t: shell({ agent: null }) })).toEqual([]);
+  expect(fleetRows([{ id: "w", board: "b", tabs: [term("t", { agent: "claude" })] }], { t: shell({ agent: null }) })).toEqual([]);
 });
 
 test("projects in order of their most urgent agent", () => {

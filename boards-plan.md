@@ -52,7 +52,8 @@ New pure module **`src/lib/boards.ts`** (no Tauri imports, so `bun test` covers 
 - `tabsIn(wsId)` reads every board of the workspace (Fleet, War Table, Notices, Infra, delete). New `boardOfTab(tabId)`.
 - `ownerWindow(boardId)` replaces `ownerWindow(wsId)`; new `windowsOf(wsId)` = other windows with the workspace open.
 - `showTab(wsId, tabId)`: finds the tab's board, then its window (`show-tab` gains `board`) or activates it here.
-- `deliver(wsId, tab, draft, boardId = last)`; `moveTabTo(tabId, wsTo, boardTo?)`; new `moveTabToBoard(tabId, boardId)`.
+- `deliver(wsId, tab, draft, boardId = last)`; `moveTabTo(tabId, wsTo)` (to that workspace's `last` board: nothing
+  asks for a chosen board there); new `moveTabToBoard(tabId, boardId)`.
 - New: `createBoard(wsId, "empty" | "same")`, `renameBoard`, `deleteBoard(boardId, moveTo?)` (from its own window or
   when free; panes either move to `moveTo` or are closed after a confirm naming working agents).
 - `park`/`release`/`parkAll` work per board. `closeWorkspace` releases the tab's board.
@@ -70,7 +71,7 @@ New pure module **`src/lib/boards.ts`** (no Tauri imports, so `bun test` covers 
 
 **`src/lib/WorkspaceBar.svelte`**: the board segment inside the active workspace tab (pills, `+` menu Empty / Same
 layout, double-click rename, right-click Rename / Open in New Window / Delete…, drag a pill out to tear it off). With one
-board only a `+` shows on hover. Past five boards: current name + chevron opening a QuickPick. Inactive tabs show the
+board only a `+` shows on hover. Drag a pill along the segment to reorder the boards (`moveBoard`). Past five boards: current name + chevron opening a QuickPick. Inactive tabs show the
 board name as a subtitle when the workspace has several. Activity dots per board; the workspace roll-up already reads
 `tabsIn`. A board held by another window: dashed, with its window number; click focuses that window.
 
@@ -85,12 +86,16 @@ existing "Move to Workspace ▸".
 when no board is free). `Notices.svelte` hint gains the board name. `Settings.svelte`, `Infra.svelte`, `Forum.svelte`,
 `War*` `nameOf` calls are unaffected.
 
-**New `src/lib/BoardsOverview.svelte`**: full-page view like the War Table (`war.open` pattern), workspaces as rows,
+**New `src/lib/BoardsOverview.svelte`**: a sheet over the panes like the quick pick (`overview.open`; Escape or a
+click outside closes it, so it doesn't need a full-page view's own close button and drawer handling), workspaces as rows,
 boards as thumbnails drawn with `L.layoutTree` the way `LayoutPicker` does, window badge per board, `+` per workspace.
-Click: show here or focus its window. Drag a pane chip onto another thumbnail: `moveTabToBoard`.
+Click: show here or focus its window. Drag a pane chip onto another thumbnail of the same workspace (`moveTabBetween`:
+`moveTabToBoard` for boards that aren't shown, refused across workspaces and for boards another window shows).
 
-`fleet.ts`: `fleetRows` takes `{id, board, tabs}` per board so rows know their board; Fleet groups workspace → board
-(only when a workspace has more than one).
+`fleet.ts`: `fleetRows` takes `{id, board, tabs}` per board (`boardTabs()`) so rows know their board. Fleet groups by
+project (a repo with its worktrees), not by workspace, so instead of a workspace → board grouping each row names its
+place, "Workspace / Board" when the workspace has several (`placeOfTab`, shared with Notices), and the hint the window
+showing that board ("Open in Window 2").
 
 ## Phases (a commit each, app usable after every one)
 

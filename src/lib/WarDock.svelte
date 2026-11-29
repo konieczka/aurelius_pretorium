@@ -4,7 +4,7 @@
   import { fmtSpan, type Row, type Status } from "./fleet";
   import { app, reviewFolder } from "./state.svelte";
   import { providerName } from "./usageStats";
-  import { nameOf, showTab, tabWindow } from "./workspaces.svelte";
+  import { boardWindow, nameOf, showTab } from "./workspaces.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import Terminal from "./Terminal.svelte";
   import { closeDock, setDockWidth, war } from "./warView.svelte";
@@ -21,7 +21,7 @@
   const provider = $derived(row ? agentProvider[row.agent] : undefined);
   const repo = $derived(row ? app.repos[row.cwd] : undefined);
   // Its shell sends to one window only: one another window has open stays there
-  const elsewhere = $derived(row?.ws ? tabWindow(row.id) : "");
+  const elsewhere = $derived(row?.board ? boardWindow(row.board) : "");
 
   const goTo = () => row?.ws && showTab(row.ws, row.id);
 

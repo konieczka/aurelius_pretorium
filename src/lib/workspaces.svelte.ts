@@ -15,6 +15,7 @@ import { closeMcp } from "./mcpView.svelte";
 import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 import { draftOf, queueDraft } from "./Editor.svelte";
+import { pick } from "./QuickPick.svelte";
 import { shells } from "./agents.svelte";
 import { applyWorkspacePalette, cssHex, theme } from "./theme.svelte";
 import { paletteOverride, resolvePalette, type Palette } from "./palette";
@@ -42,22 +43,6 @@ const loadMeta = () => B.readMeta(load<unknown>("workspaces", []));
 const loadLayout = (board: string) => B.readLayout(load<unknown>("board:" + board, null));
 const loadWin = (key: string) => B.readWin(load<unknown>(key, null));
 
-/** A workspace's layout from before boards (`ws:<id>`), for migrateAll. */
-function loadLegacy(id: string): (Layout & { folder: string }) | null {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const l = load<any>("ws:" + id, null);
-  if (!l || typeof l !== "object") return null;
-  const old = l.v === 2 ? null : L.migrate(l.root, l.minimized, l.focused); // a tree of split panes
-  // An old one whose panes can't be read still keeps its folder (it starts empty); a broken new one is dropped.
-  const board = old ? old.board : l.v === 2 ? L.readBoard(l.board) : L.board();
-  if (!board) return null;
-  return {
-    folder: typeof l.folder === "string" ? l.folder : "",
-    board,
-    focused: old ? old.focused : typeof l.focused === "string" ? l.focused : "",
-    drafts: l.drafts && typeof l.drafts === "object" ? l.drafts : undefined,
-  };
-}
 
 export const ws = $state({
   all: loadMeta(),
@@ -134,19 +119,27 @@ function otherWins(): [string, B.Win][] {
 }
 
 /** Label of the other window showing board `board`, if any. */
-export const ownerWindow = (board: string) => B.ownerOf(otherWins(), board);
+export const boardWindow = (board: string) => B.ownerOf(otherWins(), board);
 /** How the window `label` is called: Window 1 is the main one, the others numbered in label order. */
 export function windowNumber(label: string) {
-  const labels = [...new Set(["main", win.label, ...otherWins().map(([l]) => l)])].sort((a, b) => (a === "main" ? -1 : b === "main" ? 1 : a.localeCompare(b)));
-  return labels.indexOf(label) + 1;
+  return B.windowOrder(["main", win.label, ...otherWins().map(([l]) => l)]).indexOf(label) + 1;
 }
 /** Labels of the other windows that have workspace `id` open (on any of its boards). */
-export const windowsOf = (id: string) => otherWins().flatMap(([label, w]) => (w.open.includes(id) ? [label] : []));
+export const workspaceWindows = (id: string) => otherWins().flatMap(([label, w]) => (w.open.includes(id) ? [label] : []));
 /** Whether this window shows board `board` (in any of its workspace tabs). */
-const mine = (board: string) => !!board && ws.open.some((id) => ws.board[id] === board);
-const taken = (board: string) => mine(board) || !!ownerWindow(board);
+export const shownHere = (board: string) => !!board && ws.open.some((id) => ws.board[id] === board);
+const shownAnywhere = (board: string) => shownHere(board) || !!boardWindow(board);
 /** A board of workspace `id` that no window shows, other than `but`. */
-const spare = (id: string, but = "") => (metaOf(id) ? B.pickBoard(metaOf(id)!, (b) => b === but || taken(b)) : undefined);
+const freeBoard = (id: string, but = "") => (metaOf(id) ? B.pickBoard(metaOf(id)!, (b) => b === but || shownAnywhere(b)) : undefined);
+/** Whether workspace `id` has a board no window shows. */
+export const hasFreeBoard = (id: string) => !!freeBoard(id);
+
+/** Where board `board` is, as the bar, its menus and the overview say it: `owner` = the other window showing it. */
+export function boardPlace(board: string): { text: string; here: boolean; owner: string } {
+  if (shownHere(board)) return { text: board === current() ? "Shown" : "This window", here: true, owner: "" };
+  const owner = boardWindow(board);
+  return { text: owner ? `Window ${windowNumber(owner)}` : "Free", here: false, owner };
+}
 
 /** Board `board` as it is now, wherever: shown or held here, or in storage (another window's, which saves it on every
  * change, or a free one's). */
@@ -168,7 +161,7 @@ const setLast = (id: string, board: string) => metaOf(id)?.last !== board && wit
 /** Show workspace `id` in this window, on board `board` (default: the one it shows here, else a free one, else a new
  * one), adding the workspace to the tab bar if needed. A board of the workspace left behind is saved and freed. */
 export function activate(id: string, board?: string) {
-  const target = board ?? ws.board[id] ?? spare(id) ?? addBoard(id);
+  const target = board ?? ws.board[id] ?? freeBoard(id) ?? addBoard(id);
   if (id === ws.active && target === current()) return;
   let left: L.Tab[] = [];
   if (id === ws.active) left = park(current()); // another board of this workspace: let this one go
@@ -206,11 +199,12 @@ export function boardOfTab(tabId: string): { ws: string; board: string } | undef
   for (const m of ws.all) for (const b of m.boards) if (tabsOn(b.id).some((t) => t.id === tabId)) return { ws: m.id, board: b.id };
 }
 
-/** Label of the other window showing tab `tabId`, if any. */
-export function tabWindow(tabId: string) {
-  const b = boardOfTab(tabId)?.board;
-  return b ? ownerWindow(b) : "";
-}
+/** "Workspace / Board" for a tab on board `board` of workspace `id`; just the workspace's name while it has one board. */
+export const placeOfTab = (id: string, tabId: string, board = boardOfTab(tabId)?.board) =>
+  boardsOf(id).length > 1 && board ? `${nameOf(id)} / ${boardName(board)}` : nameOf(id);
+
+/** Every board's tabs, by workspace and board (fleetRows' input). */
+export const boardTabs = () => ws.all.flatMap((m) => m.boards.map((b) => ({ id: m.id, board: b.id, tabs: tabsOn(b.id) })));
 
 /** The folder workspace `id`'s sidebar shows. */
 export const folderOf = (id: string): string => (id === ws.active ? app.workspace : (metaOf(id)?.folder ?? ""));
@@ -218,7 +212,7 @@ export const folderOf = (id: string): string => (id === ws.active ? app.workspac
 /** Bring up tab `tabId` of workspace `id`: in the window that shows its board, else here. */
 export async function showTab(id: string, tabId: string) {
   const board = boardOfTab(tabId)?.board;
-  const other = board && ownerWindow(board);
+  const other = board && boardWindow(board);
   if (other) {
     await emitTo(other, "show-tab", { id, board, tab: tabId });
     return focusWindow(other);
@@ -241,21 +235,22 @@ const focusWindow = async (label: string) => (await Window.getByLabel(label))?.s
  * window brought up. */
 export async function openHere(id: string) {
   if (ws.open.includes(id)) return activate(id);
-  const board = spare(id);
-  const other = windowsOf(id)[0];
+  const board = freeBoard(id);
+  const other = workspaceWindows(id)[0];
   if (board || !other) return activate(id, board);
-  const add = await ask(`Every board of “${nameOf(id)}” is open in another window. Open a new board of it here?`, {
-    title: "Boards in use", kind: "info", okLabel: "New Board", cancelLabel: "Go to Window",
-  });
-  if (add) activate(id, addBoard(id));
-  else focusWindow(other);
+  const v = await pick(`Every board of “${nameOf(id)}” is open in another window`, [
+    { label: "New Board", detail: "An empty board of it, here", value: "new" },
+    { label: `Go to Window ${windowNumber(other)}`, value: "go" },
+  ]);
+  if (v === "new") activate(id, addBoard(id));
+  else if (v === "go") focusWindow(other);
 }
 
 /** Show board `board` here. One another window has is brought up there instead, unless `pull`: then it comes here. */
 export async function openBoard(board: string, pull = false) {
   const id = workspaceOfBoard(board);
   if (!id) return;
-  const other = ownerWindow(board);
+  const other = boardWindow(board);
   if (!other) return activate(id, board);
   if (!pull) return focusWindow(other);
   // The other window lets go of it first (saving it), then hands it over: only one window ever writes a board.
@@ -274,7 +269,7 @@ const pulls = new Map<string, () => void>();
 function letGo(board: string) {
   const id = workspaceOfBoard(board);
   if (!id || ws.board[id] !== board) return;
-  const other = spare(id);
+  const other = freeBoard(id);
   if (id === ws.active && (other || ws.open.length === 1)) return activate(id, other ?? addBoard(id));
   if (!other) return release(id);
   const tabs = park(board);
@@ -349,7 +344,7 @@ export function renameBoard(board: string, name: string) {
 export async function deleteBoard(board: string, moveTo?: string) {
   const id = workspaceOfBoard(board);
   if (!id || boardsOf(id).length < 2) return false;
-  if (ownerWindow(board)) return message(`“${boardName(board)}” is open in another window. Delete it from there.`), false;
+  if (boardWindow(board)) return message(`“${boardName(board)}” is open in another window. Delete it from there.`), false;
   const tabs = tabsOn(board);
   if (!moveTo && tabs.length) {
     const busy = tabs.filter((t) => shells.all[t.id]?.busy).length;
@@ -359,7 +354,7 @@ export async function deleteBoard(board: string, moveTo?: string) {
   }
   if (ws.board[id] === board) {
     // Shown here: switch to another board first (the one the panes go to, if no other window has it)
-    const to = moveTo && !ownerWindow(moveTo) ? moveTo : spare(id, board);
+    const to = moveTo && !boardWindow(moveTo) ? moveTo : freeBoard(id, board);
     if (!to) return message(`Every other board of “${nameOf(id)}” is open in another window.`), false;
     activate(id, to);
   }
@@ -387,11 +382,11 @@ function addTo(l: Layout, tab: L.Tab) {
 /** Hand `tab` to board `board` of workspace `id` (default: its last one), wherever the board is: shown or held here,
  * shown in another window, or free. `draft`: the tab's unsaved editor text, which goes with it. */
 function deliver(id: string, tab: L.Tab, draft?: string, board = metaOf(id)?.last ?? "") {
-  if (mine(board) && draft !== undefined) queueDraft(tab.id, draft);
+  if (shownHere(board) && draft !== undefined) queueDraft(tab.id, draft);
   if (board === current()) return addTo(snapshot(), tab);
   const h = held.get(board);
   if (h) return addTo(h, tab), store.set("board:" + board, stored(h)); // held ones are saved only when left
-  const other = ownerWindow(board);
+  const other = boardWindow(board);
   if (other) return void emitTo(other, "adopt-tab", { id, board, tab, draft });
   const l = loadLayout(board) ?? fresh();
   addTo(l, tab);
@@ -452,10 +447,10 @@ export function moveTabToBoard(tabId: string, board: string) {
   if (t) deliver(ws.active, t.tab, t.draft, target);
 }
 
-/** Move tab `tabId` from board `from` to board `to`, of any workspace (the overview's drag). A board another window
- * shows can't give one up from here: that window writes it. */
+/** Move tab `tabId` from board `from` to board `to` of the same workspace (the overview's drag). A board another
+ * window shows can't give one up from here: that window writes it. */
 export function moveTabBetween(tabId: string, from: string, to: string) {
-  if (from === to || ownerWindow(from)) return;
+  if (from === to || boardWindow(from) || workspaceOfBoard(from) !== workspaceOfBoard(to)) return;
   let moved: { tab: L.Tab; draft?: string } | null = null;
   if (from === current()) moved = take(tabId);
   else {
@@ -508,7 +503,7 @@ export async function closeWorkspace(id: string) {
 
 /** Delete `id` for good, once confirmed (unless another window has it open). Resolves to whether it was deleted. */
 export async function deleteWorkspace(id: string) {
-  if (windowsOf(id).length) return message(`“${nameOf(id)}” is open in another window. Delete it from there.`), false;
+  if (workspaceWindows(id).length) return message(`“${nameOf(id)}” is open in another window. Delete it from there.`), false;
   if (!(await ask(`Delete workspace “${nameOf(id)}”? Its terminals will be closed and unsaved changes discarded.`, { kind: "warning" }))) return false;
   const boards = boardsOf(id).map((b) => b.id);
   const tabs = tabsIn(id);
@@ -524,13 +519,13 @@ export async function deleteWorkspace(id: string) {
 
 /** Whether board `board` can go to another window without leaving this one empty. */
 export const canDetach = (id: string, board = ws.board[id]) =>
-  !!board && !ownerWindow(board) && (!mine(board) || ws.open.length > 1 || !!spare(id, board));
+  !!board && !boardWindow(board) && (!shownHere(board) || ws.open.length > 1 || !!freeBoard(id, board));
 
 /** Move board `board` (default: workspace `id`'s board here) into a new window next to this one (menu action; dragging
  * a tab out does this live, see tearOut). */
 export async function openInNewWindow(id: string, board = ws.board[id]) {
   if (!canDetach(id, board)) return;
-  if (mine(board)) boardsOf(id).length > 1 ? letGo(board) : release(id);
+  if (shownHere(board)) boardsOf(id).length > 1 ? letGo(board) : release(id);
   const label = "w-" + L.uid().slice(0, 8);
   store.set("win:" + label, JSON.stringify({ open: [id], active: id, board: { [id]: board } } satisfies B.Win));
   try {
@@ -549,15 +544,17 @@ export async function openInNewWindow(id: string, board = ws.board[id]) {
 // released. The following runs in the backend (follow_cursor), which tells us when it's dropped.
 
 /** Start a tear-off of workspace `id` (its board here), or of its board `board` (dragging a board's pill). `grab` =
- * where the cursor sits in the follower's content area, logical px. */
-export async function tearOut(id: string, grab: { x: number; y: number }, board?: string) {
+ * where the cursor sits in the follower's content area, logical px: `window` when this window itself goes (nothing
+ * would be left here), else `tab`, on the new window's first tab. */
+export async function tearOut(id: string, grabs: { window: { x: number; y: number }; tab: { x: number; y: number } }, board?: string) {
   const b = board ?? ws.board[id];
-  if (!b || ownerWindow(b)) return;
+  if (!b || boardWindow(b)) return;
+  // Nothing would be left here: the window itself goes
+  const solo = !canDetach(id, b);
+  const grab = solo ? grabs.window : grabs.tab;
   const scale = await win.scaleFactor();
   const titleBar = (await win.innerPosition()).y - (await win.outerPosition()).y;
   const [dx, dy] = [grab.x * scale, grab.y * scale + titleBar];
-  // Nothing would be left here: the window itself goes
-  const solo = !canDetach(id, b);
   let label = win.label;
   if (solo && (await win.isFullscreen())) return; // a full-screen window stays put
   if (!solo) {
@@ -700,7 +697,7 @@ function migrateAll() {
   updateMeta((all) => {
     for (const [i, m] of all.entries()) {
       if (m.boards.length) continue;
-      const { meta, layout } = B.migrate(m, loadLegacy(m.id), L.uid());
+      const { meta, layout } = B.migrate(m, B.readLegacy(load<unknown>("ws:" + m.id, null)), L.uid());
       store.set("board:" + meta.last, stored(layout));
       store.remove("ws:" + m.id);
       all[i] = meta;
@@ -719,7 +716,8 @@ function init() {
     store.set("ws:" + id, JSON.stringify({ folder, root: legacy, focused: "" })); // migrated just below
     store.set("win:main", JSON.stringify({ open: [id], active: id }));
   }
-  migrateAll();
+  // Only the main window migrates: it opens the others after this, so none of them reads the old format meanwhile.
+  if (win.label === "main") migrateAll();
   // The main window always opens on launch, even if it was closed before quitting: then it becomes one of the windows
   // that were still open, rather than coming back with a workspace no window had.
   if (win.label === "main" && !store.get("win:main")) {
@@ -734,14 +732,14 @@ function init() {
     const m = metaOf(id);
     if (!m || ws.open.includes(id)) continue;
     const had = w!.board[id];
-    const board = had && m.boards.some((b) => b.id === had) && !taken(had) ? had : B.pickBoard(m, taken);
+    const board = had && m.boards.some((b) => b.id === had) && !shownAnywhere(had) ? had : B.pickBoard(m, shownAnywhere);
     if (!board) continue;
     ws.open.push(id);
     ws.board[id] = board;
   }
   if (!ws.open.length) {
-    const free = ws.all.find((m) => B.pickBoard(m, taken));
-    if (free) ws.open.push(free.id), (ws.board[free.id] = B.pickBoard(free, taken)!);
+    const free = ws.all.find((m) => B.pickBoard(m, shownAnywhere));
+    if (free) ws.open.push(free.id), (ws.board[free.id] = B.pickBoard(free, shownAnywhere)!);
   }
   // Everything else is open elsewhere: a fresh one. (Not a return: the listeners below, the close handler and
   // reopening last session's windows must still be set up.)
@@ -756,7 +754,7 @@ function init() {
   here.listen<string | null>("merge-hint", ({ payload }) => (ws.incoming = payload ?? ""));
   here.listen<string>("merge-into", ({ payload }) => mergeInto(payload));
   here.listen<{ id: string; board: string; tab: L.Tab; draft?: string }>("adopt-tab", ({ payload: { id, board, tab, draft } }) => {
-    if (mine(board)) return deliver(id, tab, draft, board);
+    if (shownHere(board)) return deliver(id, tab, draft, board);
     // Left this window in the meantime: it's in storage now (or another window's, which will pick it up from there)
     const l = loadLayout(board);
     if (!l) return;
@@ -766,13 +764,13 @@ function init() {
   });
   // The sidebar's Fleet in another window jumps to one of our tabs.
   here.listen<{ id: string; board: string; tab: string }>("show-tab", ({ payload }) => {
-    if (!mine(payload.board)) return;
+    if (!shownHere(payload.board)) return;
     activate(payload.id, payload.board);
     reveal(payload.tab);
   });
   // Another window pulls one of our boards over (openBoard): let go of it (which saves it), then hand it over.
   here.listen<{ board: string; to: string }>("give-board", ({ payload }) => {
-    if (!mine(payload.board)) return;
+    if (!shownHere(payload.board)) return;
     letGo(payload.board);
     emitTo(payload.to, "adopt-board", payload.board);
   });

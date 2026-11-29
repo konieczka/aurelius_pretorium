@@ -59,9 +59,17 @@
     const others = ws.all.filter((m) => m.id !== ws.active);
     const boards = boardsOf(ws.active).filter((b) => b.id !== ws.board[ws.active]);
     await popupMenu([
+      ...(tab.kind === "term" ? [{ text: "Rename…", action: () => (renaming = true) }] : []),
+      {
+        text: "Move to Board",
+        items: [
+          ...boards.map((b) => ({ text: b.name, action: () => moveTabToBoard(tab.id, b.id) })),
+          ...(boards.length ? [sep] : []),
+          { text: "New Board", action: () => moveTabToBoard(tab.id, "") },
+        ],
+      },
       ...(tab.kind === "term"
         ? [
-            { text: "Rename…", action: () => (renaming = true) },
             {
               text: "Move to Workspace",
               items: [
@@ -72,14 +80,6 @@
             },
           ]
         : []),
-      {
-        text: "Move to Board",
-        items: [
-          ...boards.map((b) => ({ text: b.name, action: () => moveTabToBoard(tab.id, b.id) })),
-          ...(boards.length ? [sep] : []),
-          { text: "New Board", action: () => moveTabToBoard(tab.id, "") },
-        ],
-      },
       { text: "Minimize", action: () => minimizeTab(tab.id) },
       sep,
       { text: "Close", action: () => closeTab(tab.id) },

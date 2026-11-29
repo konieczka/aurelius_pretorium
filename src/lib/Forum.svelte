@@ -16,7 +16,7 @@
   import { disposeTerm } from "./Terminal.svelte";
   import WarDock from "./WarDock.svelte";
   import { war } from "./warView.svelte";
-  import { folderOf, tabsIn, ws } from "./workspaces.svelte";
+  import { boardTabs, folderOf, ws } from "./workspaces.svelte";
 
   const folders = $derived([...new Set([app.workspace, ...ws.all.map((m) => folderOf(m.id))].filter(Boolean))]);
   const projects = $derived(forumProjects(folders, app.repos));
@@ -79,10 +79,10 @@
   // terminal that starts it.
   const dockRow = $derived.by((): Row | undefined => {
     if (!war.dock) return undefined;
-    const row = fleetRows(ws.all.map((m) => ({ id: m.id, tabs: tabsIn(m.id) })), shells.all).find((r) => r.id === war.dock);
+    const row = fleetRows(boardTabs(), shells.all).find((r) => r.id === war.dock);
     if (row) return row;
     const d = forum.docked;
-    return d?.run.shellId === war.dock ? { id: war.dock, ws: null, tab: null, agent: d.run.agent, status: "asleep", asking: null, label: d.label, doing: null, about: null, cwd: d.run.worktree, since: null } : undefined;
+    return d?.run.shellId === war.dock ? { id: war.dock, ws: null, board: null, tab: null, agent: d.run.agent, status: "asleep", asking: null, label: d.label, doing: null, about: null, cwd: d.run.worktree, since: null } : undefined;
   });
   // A shell sends to one window: letting go of its terminal here means whichever window opens it next gets it all replayed.
   $effect(() => {

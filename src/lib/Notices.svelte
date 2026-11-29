@@ -58,7 +58,7 @@
   import { Check, MessageCircleQuestion, X } from "@lucide/svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import { providerName } from "./usageStats";
-  import { boardName, boardOfTab, boardsOf, nameOf, showTab } from "./workspaces.svelte";
+  import { boardName, boardOfTab, placeOfTab, showTab } from "./workspaces.svelte";
 
   let hovered = $state(false);
   const TICK = 250;
@@ -86,8 +86,8 @@
   }
   // Its workspace, and board when it has several (or just the board, when it's another one of this workspace)
   function where(n: Notice) {
-    const board = boardsOf(n.ws).length > 1 ? boardOfTab(n.tab)?.board : undefined;
-    if (n.ws !== ws.active) return board ? `${nameOf(n.ws)} / ${boardName(board)}` : nameOf(n.ws);
+    const board = boardOfTab(n.tab)?.board;
+    if (n.ws !== ws.active) return placeOfTab(n.ws, n.tab, board);
     if (board && board !== ws.board[n.ws]) return boardName(board);
     return app.board.hidden.includes(n.tab) ? "Minimized" : "Out of view";
   }

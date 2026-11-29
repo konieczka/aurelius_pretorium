@@ -20,37 +20,33 @@
   import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
   import { zoomLevel } from "./zoom";
   import {
-    activate, closeWorkspace, deleteWorkspace, folderOf, openFolder, pickFolder, moveWorkspace, tearOut, nameOf, openHere, openInNewWindow, windowsOf, paletteOf, renameWorkspace, setWorkspacePalette, tabsIn, ws,
-    boardName, boardsOf, canDetach, windowNumber as winNumber, createBoard, deleteBoard, moveBoard, openBoard, ownerWindow, renameBoard, tabsOn,
+    activate, closeWorkspace, deleteWorkspace, folderOf, openFolder, pickFolder, moveWorkspace, tearOut, nameOf, openHere, openInNewWindow, workspaceWindows, paletteOf, renameWorkspace, setWorkspacePalette, tabsIn, ws,
+    boardName, boardPlace, boardsOf, canDetach, windowNumber, createBoard, deleteBoard, hasFreeBoard, moveBoard, openBoard, renameBoard, tabsOn,
   } from "./workspaces.svelte";
 
   let editing = $state(""); // workspace id being renamed
   let editingBoard = $state(""); // board id being renamed
 
+  /** The most urgent agent state among `tabs`: "attention", "busy" or "". */
+  const rollup = (tabs: { id: string }[]) => {
+    const a = tabs.map((t) => activity[t.id]);
+    return a.includes("attention") ? "attention" : a.includes("busy") ? "busy" : "";
+  };
+
   // Background workspaces' agents: a dot on their tab while one needs you, or works. Re-read every poll: tabs move
   // between workspaces without telling us.
   const wsActivity = $derived.by(() => {
     void shells.polled;
-    return Object.fromEntries(
-      ws.open.map((id) => {
-        const a = tabsIn(id).map((t) => activity[t.id]);
-        return [id, a.includes("attention") ? "attention" : a.includes("busy") ? "busy" : ""];
-      }),
-    );
+    return Object.fromEntries(ws.open.map((id) => [id, rollup(tabsIn(id))]));
   });
 
   // The active workspace's boards: a dot on each one not shown while an agent there needs you, or works; and the
   // window that has it, if another one does (numbered by label, "main" being 1).
   const boards = $derived(ws.active ? boardsOf(ws.active) : []);
-  const boardInfo = $derived.by(() => {
+  const boardBadges = $derived.by(() => {
     void shells.polled;
     void ws.board[ws.active];
-    return Object.fromEntries(
-      boards.map((b) => {
-        const a = tabsOn(b.id).map((t) => activity[t.id]);
-        return [b.id, { act: a.includes("attention") ? "attention" : a.includes("busy") ? "busy" : "", owner: ownerWindow(b.id) }];
-      }),
-    );
+    return Object.fromEntries(boards.map((b) => [b.id, { activity: rollup(tabsOn(b.id)), ...boardPlace(b.id) }]));
   });
   const MANY = 5; // more boards than this: only the one shown, the rest in a menu
 
@@ -79,13 +75,13 @@
     const n = tabsOn(board).length;
     const v = await pick(`Delete “${boardName(board)}”: its ${n === 1 ? "pane" : `${n} panes`}`, [
       ...boards.filter((b) => b.id !== board).map((b) => ({ label: `Move to ${b.name}`, value: b.id })),
-      { label: n === 1 ? "Close it" : "Close them", detail: "Their terminals stop", value: "\0close" },
+      { label: n === 1 ? "Close it" : "Close them", detail: "Their terminals stop", value: "" },
     ]);
-    if (v) deleteBoard(board, v === "\0close" ? undefined : v);
+    if (v !== null) deleteBoard(board, v || undefined); // "": close them
   }
 
   async function allBoards() {
-    const v = await pick(nameOf(ws.active), boards.map((b) => ({ label: b.name, value: b.id, hint: b.id === ws.board[ws.active] ? "Shown" : boardInfo[b.id]?.owner ? `Window ${winNumber(boardInfo[b.id].owner)}` : undefined })));
+    const v = await pick(nameOf(ws.active), boards.map((b) => ({ label: b.name, value: b.id, hint: boardPlace(b.id).text })));
     if (v) openBoard(v);
   }
 
@@ -135,8 +131,9 @@
       ...ws.all
         .filter((m) => !ws.open.includes(m.id))
         .map((m) => {
-          const elsewhere = windowsOf(m.id).length > 0;
-          return { label: m.name, detail: elsewhere ? "Also open in another window: opens a board it doesn't show" : undefined, value: m.id, removable: !elsewhere && "Delete workspace" };
+          const elsewhere = workspaceWindows(m.id).length > 0;
+          const full = elsewhere && !hasFreeBoard(m.id); // every board in another window: opening it asks what to do
+          return { label: m.name, detail: full ? "Every board is open in another window" : undefined, value: m.id, removable: !elsewhere && "Delete workspace" };
         }),
     ], deleteWorkspace);
     if (v === "\0new") pickFolder();
@@ -175,7 +172,7 @@
   function downBoard(e: PointerEvent, board: string) {
     if (e.button !== 0 || editingBoard === board) return;
     e.stopPropagation();
-    const away = !!boardInfo[board]?.owner;
+    const away = !!boardBadges[board]?.owner;
     const again = lastPress.board === board && performance.now() - lastPress.at < 400;
     lastPress = { board, at: performance.now() };
     if (again && !away) return void setTimeout(() => (editingBoard = board)); // after the press, which focuses the tab
@@ -214,8 +211,7 @@
       if (off && performance.now() - p.at > HOLD) {
         press = null;
         // Only workspace: the window keeps its place under the cursor. Else the cursor holds the new window's (first) tab.
-        const solo = !canDetach(p.id, p.board ?? ws.board[p.id]);
-        tearOut(p.id, solo ? { x: x * zoom, y: y * zoom } : { x: (6 + p.grabX) * zoom, y: (b.height / 2) * zoom }, p.board);
+        tearOut(p.id, { window: { x: x * zoom, y: y * zoom }, tab: { x: (6 + p.grabX) * zoom, y: (b.height / 2) * zoom } }, p.board);
         return;
       }
       await new Promise(requestAnimationFrame);
@@ -292,7 +288,7 @@
         <span class="boards" class:single={boards.length < 2}>
           {#if boards.length > 1}
             {#each boards.length > MANY ? boards.filter((b) => b.id === ws.board[id]) : boards as b (b.id)}
-              {@const info = boardInfo[b.id]}
+              {@const info = boardBadges[b.id]}
               {#if editingBoard === b.id}
                 <input
                   value={b.name}
@@ -309,14 +305,14 @@
                   class:on={b.id === ws.board[id]}
                   class:away={!!info?.owner}
                   data-board={b.id}
-                  title={info?.owner ? `${b.name}: open in Window ${winNumber(info.owner)}. Click to go there, ⌥-click to bring it here` : `${b.name}: double-click to rename, right-click for more, drag out for a new window`}
+                  title={info?.owner ? `${b.name}: open in ${info.text}. Click to go there, ⌥-click to bring it here` : `${b.name}: double-click to rename, right-click for more, drag out for a new window`}
                   onpointerdown={(e) => downBoard(e, b.id)}
                   oncontextmenu={(e) => (e.preventDefault(), e.stopPropagation(), boardMenu(b.id))}
                 >
-                  {#if b.id !== ws.board[id] && info?.act === "attention"}<span class="attention" title="An agent here needs your attention"></span>
-                  {:else if b.id !== ws.board[id] && info?.act === "busy"}<span class="working" title="Agents working"></span>{/if}
+                  {#if b.id !== ws.board[id] && info?.activity === "attention"}<span class="attention" title="An agent here needs your attention"></span>
+                  {:else if b.id !== ws.board[id] && info?.activity === "busy"}<span class="working" title="Agents working"></span>{/if}
                   <span class="name">{b.name}</span>
-                  {#if info?.owner}<span class="wn">{winNumber(info.owner)}</span>{/if}
+                  {#if info?.owner}<span class="wn">{windowNumber(info.owner)}</span>{/if}
                 </button>
               {/if}
             {/each}

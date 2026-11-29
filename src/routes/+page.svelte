@@ -138,6 +138,12 @@
       k === "e" && !e.shiftKey && inDrawer() ? (skills.open ? toggleSkillMode : null) :
       k === "o" ? pickFolder :
       k === "p" ? openRecent :
+      // Boards (also before a folder is open): ⌘1…9 the active workspace's nth, ⌃⌘←/→ the one before or after,
+      // ⌃⇧⌘←/→ the focused pane there, ⌥⌘N a new one, ⇧⌘B all of them
+      !e.altKey && !e.ctrlKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code) ? () => stepBoard(0, +e.code.slice(5)) :
+      e.ctrlKey && !e.altKey && (k === "arrowleft" || k === "arrowright") ? () => (e.shiftKey ? moveFocusedToBoard : stepBoard)(k === "arrowleft" ? -1 : 1) :
+      e.altKey && !e.shiftKey && e.code === "KeyN" ? () => createBoard(ws.active) :
+      k === "b" && e.shiftKey ? toggleOverview :
       !app.workspace ? null :
       k === "e" && e.shiftKey ? () => showMode("files", false, true) :
       k === "g" && e.shiftKey ? () => showMode("git", false, true) :
@@ -151,11 +157,6 @@
       k === "w" && (war.open || forum.open) && war.dock ? closeDock :
       k === "w" && war.open ? closeWar :
       k === "w" && forum.open ? closeForum :
-      // Boards: ⌘1…9 the active workspace's nth, ⌃⌘←/→ the one before or after, ⌃⇧⌘←/→ the focused pane there, ⌥⌘N a new one
-      !e.altKey && !e.ctrlKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code) ? () => stepBoard(0, +e.code.slice(5)) :
-      e.ctrlKey && !e.altKey && (k === "arrowleft" || k === "arrowright") ? () => (e.shiftKey ? moveFocusedToBoard : stepBoard)(k === "arrowleft" ? -1 : 1) :
-      e.altKey && !e.shiftKey && e.code === "KeyN" ? () => createBoard(ws.active) :
-      k === "b" && e.shiftKey ? toggleOverview :
       // ⌥⌘0…5: Custom, then the layout presets (by key position: ⌥ turns the digits into other characters)
       e.altKey && /^Digit[0-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1] ?? "custom") :
       // ⇧⌘ + arrows: focus the pane that way, from any pane (terminals pass ⌘ keys on; editors' select-to-edge loses out)

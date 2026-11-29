@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cloneBoard, migrate, nextName, ownerOf, pickBoard, readLayout, readMeta, readWin, type Meta, type Win } from "./boards";
+import { cloneBoard, migrate, nextName, ownerOf, pickBoard, readLayout, readLegacy, readMeta, readWin, windowOrder, type Meta, type Win } from "./boards";
 import type { Board } from "./layout";
 
 const meta = (boards: string[], last = boards[0]): Meta => ({ id: "w", name: "W", folder: "/f", boards: boards.map((id) => ({ id, name: id })), last });
@@ -23,6 +23,40 @@ test("migration turns a workspace's layout into its one board, Main", () => {
   expect(layout).toEqual({ board, focused: "t1", drafts: { t1: "x" } });
   // No readable layout: the board starts empty
   expect(migrate(m, null, "b2").layout).toEqual({ board: { items: [], hidden: [], preset: "auto", sizes: {} }, focused: "" });
+});
+
+test("a v1 layout (a tree of split panes) is read through L.migrate, folder and all", () => {
+  const term = (id: string) => ({ id, kind: "term", cwd: "/f" });
+  const v1 = {
+    folder: "/f", focused: "p2", minimized: [],
+    root: { id: "r", type: "split", dir: "row", sizes: [1, 1], children: [{ id: "p1", type: "pane", tabs: [term("a"), term("b")], active: 1 }, { id: "p2", type: "pane", tabs: [term("c")], active: 0 }] },
+  };
+  const l = readLegacy(v1)!;
+  expect(l.folder).toBe("/f");
+  expect(l.board.items.map((t) => t.id)).toEqual(["a", "b", "c"]);
+  expect(l.board.hidden).toEqual(["a"]); // each old pane's active tab stays on screen
+  expect(l.focused).toBe("c");
+  // Through migrate, it lands on board Main with the folder moved into the workspace entry
+  const [m] = readMeta([{ id: "w1", name: "One" }]);
+  const { meta, layout } = migrate(m, l, "b1");
+  expect(meta.folder).toBe("/f");
+  expect(layout.board.items.map((t) => t.id)).toEqual(["a", "b", "c"]);
+  expect(layout).not.toHaveProperty("folder");
+});
+
+test("a v1 layout whose panes can't be read keeps its folder; a broken v2 one is dropped", () => {
+  expect(readLegacy({ folder: "/f", root: { type: "nope" } })).toEqual({ folder: "/f", board: { items: [], hidden: [], preset: "auto", sizes: {} }, focused: "" });
+  expect(readLegacy({ v: 2, folder: "/f", board: { items: [{ id: "t", kind: "nope" }] } })).toBeNull();
+  expect(readLegacy(null)).toBeNull();
+});
+
+test("a v2 layout keeps its board, focus and drafts", () => {
+  const board: Board = { items: [{ id: "t", kind: "file", path: "/f/x.md" }], hidden: [], preset: "auto", sizes: {} };
+  expect(readLegacy({ v: 2, folder: "/f", board, focused: "t", drafts: { t: "draft" } })).toEqual({ folder: "/f", board, focused: "t", drafts: { t: "draft" } });
+});
+
+test("windows are numbered main first, then by label", () => {
+  expect(windowOrder(["w-b", "main", "w-a", "w-b"])).toEqual(["main", "w-a", "w-b"]);
 });
 
 test("a stored board is checked like a workspace's was", () => {

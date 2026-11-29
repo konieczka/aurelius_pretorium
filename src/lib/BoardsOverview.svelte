@@ -1,7 +1,7 @@
 <script lang="ts" module>
   // Every board of every workspace at once (⇧⌘B), over the panes like the quick pick: each drawn as laid out, with the
   // window it's in. Click one to show it here (one in another window: that window comes up; ⌥-click pulls it here),
-  // drag a pane onto another board to move it there, + for a new board.
+  // drag a pane onto another board of its workspace to move it there, + for a new board.
   import { app } from "./state.svelte";
 
   export const overview = $state({ open: false });
@@ -17,7 +17,7 @@
   import * as L from "./layout";
   import { activity, shells } from "./agents.svelte";
   import { tabLabel } from "./Pane.svelte";
-  import { createBoard, folderOf, layoutOf, moveTabBetween, openBoard, ownerWindow, windowNumber, ws } from "./workspaces.svelte";
+  import { boardPlace, createBoard, folderOf, layoutOf, moveTabBetween, openBoard, ws } from "./workspaces.svelte";
 
   const W = 200, H = 116, GAP = 3;
   let version = $state(0); // bumped after a move: layouts read from storage aren't reactive
@@ -42,22 +42,20 @@
       hidden: tabs.length - on.length,
     };
   }
-  const where = (id: string) => {
-    if (ws.open.some((w) => ws.board[w] === id)) return { text: id === ws.board[ws.active] ? "Shown" : "This window", here: true, away: false };
-    const o = ownerWindow(id);
-    return o ? { text: `Window ${windowNumber(o)}`, here: false, away: true } : { text: "Free", here: false, away: false };
-  };
 
   function pick(e: MouseEvent, id: string) {
     openBoard(id, e.altKey);
     closeOverview();
   }
 
-  let dragging = $state<{ tab: string; from: string } | null>(null);
+  let dragging = $state<{ tab: string; from: string; ws: string } | null>(null);
+  /** Whether the pane being dragged can be dropped on board `id` of workspace `wsId`: another board of its workspace,
+   * not in another window. */
+  const droppable = (wsId: string, id: string) => !!dragging && dragging.ws === wsId && dragging.from !== id && !boardPlace(id).owner;
   let over = $state("");
   function drop(e: DragEvent, to: string) {
     e.preventDefault();
-    if (dragging && dragging.from !== to) moveTabBetween(dragging.tab, dragging.from, to);
+    if (dragging && dragging.from !== to) moveTabBetween(dragging.tab, dragging.from, to); // checks the workspace too
     dragging = null;
     over = "";
     version++;
@@ -73,31 +71,31 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="scrim" onclick={(e) => e.target === e.currentTarget && closeOverview()}>
     <div class="sheet" bind:this={box} role="dialog" aria-label="Boards">
-      <div class="head"><b>Boards</b><span>Click to show · ⌥-click to bring one here from another window · drag a pane onto another board to move it</span></div>
+      <div class="head"><b>Boards</b><span>Click to show · ⌥-click to bring one here from another window · drag a pane onto another board of its workspace to move it</span></div>
       {#each order as m (m.id)}
         <section>
           <h3>{m.name}<span>{folderOf(m.id).replace(/^\/Users\/[^/]+/, "~")}</span></h3>
           <div class="row">
             {#each m.boards as b (b.id)}
               {@const d = draw(b.id)}
-              {@const w = where(b.id)}
+              {@const w = boardPlace(b.id)}
               <button
                 class="thumb"
                 class:shown={b.id === ws.board[ws.active]}
-                class:away={w.away}
-                class:over={over === b.id && dragging?.from !== b.id}
+                class:away={!!w.owner}
+                class:over={over === b.id && droppable(m.id, b.id)}
                 onclick={(e) => pick(e, b.id)}
-                ondragover={(e) => dragging && !w.away && (e.preventDefault(), (over = b.id))}
+                ondragover={(e) => droppable(m.id, b.id) && (e.preventDefault(), (over = b.id))}
                 ondragleave={() => over === b.id && (over = "")}
                 ondrop={(e) => drop(e, b.id)}
-                title={w.away ? `${b.name}: in ${w.text}. Click to go there, ⌥-click to bring it here` : b.name}
+                title={w.owner ? `${b.name}: in ${w.text}. Click to go there, ⌥-click to bring it here` : b.name}
               >
                 <span class="mini" style:width="{W}px" style:height="{H}px">
                   {#each d.rects as r (r.tab.id)}
                     <span
                       class="pane {r.act}"
-                      draggable={!w.away}
-                      ondragstart={(e) => ((dragging = { tab: r.tab.id, from: b.id }), e.dataTransfer?.setData("text/plain", r.tab.id))}
+                      draggable={!w.owner}
+                      ondragstart={(e) => ((dragging = { tab: r.tab.id, from: b.id, ws: m.id }), e.dataTransfer?.setData("text/plain", r.tab.id))}
                       ondragend={() => ((dragging = null), (over = ""))}
                       style:left="{r.x}px" style:top="{r.y}px" style:width="{r.w}px" style:height="{r.h}px"
                       title={tabLabel(r.tab)}
