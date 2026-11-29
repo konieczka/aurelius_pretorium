@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inDrawer } from "./drawerView.svelte";
   import { FileCode, Lock, RefreshCw, RotateCcw, TriangleAlert, X } from "@lucide/svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import ConfigDoc from "./ConfigDoc.svelte";
@@ -75,7 +76,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (e.key !== "Escape" || e.defaultPrevented || !inDrawer()) return;
     if (!(e.target as Element).closest?.("input, textarea, select, .cm-editor")) closeAgents();
   }
 </script>

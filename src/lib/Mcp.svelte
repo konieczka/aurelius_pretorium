@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inDrawer } from "./drawerView.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { ask, message } from "@tauri-apps/plugin-dialog";
   import { Eye, EyeOff, Pencil, Plus, Power, RefreshCw, Search, Trash2, TriangleAlert, X } from "@lucide/svelte";
@@ -221,7 +222,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (e.key !== "Escape" || e.defaultPrevented || !inDrawer()) return;
     if (mcp.form) mcp.form = null;
     else if (!(e.target as Element).closest?.("input, textarea")) closeMcp();
   }

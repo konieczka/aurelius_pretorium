@@ -10,7 +10,7 @@
   import { mcp, toggleMcp } from "./mcpView.svelte";
   import { agents, toggleAgents } from "./agentsView.svelte";
   import { settings, toggleSettings } from "./settingsView.svelte";
-  import { drawer, toggleDrawerWide } from "./drawerView.svelte";
+  import { drawer, inDrawer, toggleDrawerWide } from "./drawerView.svelte";
   import { app } from "./state.svelte";
 
   // Same order and icons as the top bar
@@ -21,9 +21,18 @@
     { label: "Usage (⇧⌘U)", icon: Gauge, s: usage, toggle: toggleUsage },
     { label: "Settings (⌘,)", icon: SettingsIcon, s: settings, toggle: toggleSettings },
   ];
+
+  // Opening a view, or switching to one by its shortcut, puts the keyboard in the drawer so its ⌘W / ⌘S / Esc work at once
+  let el: HTMLElement;
+  const current = $derived(tabs.find((t) => t.s.open)?.label);
+  $effect(() => {
+    current;
+    if (!inDrawer()) el.focus({ preventScroll: true });
+  });
 </script>
 
-<aside class="drawer slab" aria-label="Drawer" onpointerdown={() => (app.treeFocused = false)}>
+<!-- tabindex: focusable, so a click on its bare background also takes the keyboard -->
+<aside class="drawer slab" aria-label="Drawer" tabindex="-1" bind:this={el} onpointerdown={() => (app.treeFocused = false)}>
   <div class="head">
     <div class="tabs" role="tablist">
       {#each tabs as t (t.label)}
@@ -51,6 +60,7 @@
     /* Fixed inside the animating column, like the sidebar, so the view doesn't reflow while it slides */
     width: var(--drawer-target);
     min-height: 0;
+    outline: none;
   }
   .head {
     display: flex;

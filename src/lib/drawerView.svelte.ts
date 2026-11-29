@@ -1,8 +1,8 @@
-import { agents } from "./agentsView.svelte";
-import { mcp } from "./mcpView.svelte";
-import { settings } from "./settingsView.svelte";
-import { skills } from "./skillsView.svelte";
-import { usage } from "./usageView.svelte";
+import { agents, closeAgents } from "./agentsView.svelte";
+import { closeMcp, mcp } from "./mcpView.svelte";
+import { closeSettings, settings } from "./settingsView.svelte";
+import { closeSkills, skills } from "./skillsView.svelte";
+import { closeUsage, usage } from "./usageView.svelte";
 
 // The right drawer holds Skills, MCP, Agents, Usage and Settings beside the board, which stays in view. Which one is
 // open lives in each view's own state (they take turns); the drawer only keeps its width, remembered.
@@ -25,6 +25,7 @@ export function toggleDrawerWide() {
 }
 
 export const drawerOpen = () => usage.open || skills.open || mcp.open || agents.open || settings.open;
+export const closeDrawerView = () => (closeUsage(), closeSkills(), closeMcp(), closeAgents(), closeSettings());
 
 /** Whether the keyboard is in the drawer: its ⌘W / ⌘S / ⌘E act there, and in the panes otherwise. */
 export const inDrawer = () => !!document.activeElement?.closest(".drawer");

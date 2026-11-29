@@ -22,21 +22,21 @@
   import { browserGo, focusAddress } from "$lib/Browser.svelte";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import * as L from "$lib/layout";
-  import { closeUsage, toggleUsage, usage, warmUsage } from "$lib/usageView.svelte";
-  import { closeMcp, mcp, toggleMcp } from "$lib/mcpView.svelte";
-  import { closeSkills, saveSkill, skills, toggleSkillMode, toggleSkills } from "$lib/skillsView.svelte";
-  import { agents, closeAgents, saveAgentFile, toggleAgents } from "$lib/agentsView.svelte";
+  import { toggleUsage, warmUsage } from "$lib/usageView.svelte";
+  import { toggleMcp } from "$lib/mcpView.svelte";
+  import { saveSkill, skills, toggleSkillMode, toggleSkills } from "$lib/skillsView.svelte";
+  import { agents, saveAgentFile, toggleAgents } from "$lib/agentsView.svelte";
   import Fleet from "$lib/Fleet.svelte";
   import Infra, { infra, refreshInfra, serverCount, watchInfra } from "$lib/Infra.svelte";
   import NewAgent from "$lib/NewAgent.svelte";
   import GalleyIcon from "$lib/GalleyIcon.svelte";
   import Drawer from "$lib/Drawer.svelte";
-  import { DRAWER_W, DRAWER_WIDE_W, drawer, drawerOpen, inDrawer } from "$lib/drawerView.svelte";
+  import { DRAWER_W, DRAWER_WIDE_W, drawer, drawerOpen, inDrawer, closeDrawerView } from "$lib/drawerView.svelte";
   import WarTable from "$lib/WarTable.svelte";
   import { closeDock, closeWar, toggleWar, war } from "$lib/warView.svelte";
   import { closeForum, forum } from "$lib/forumView.svelte";
   import Forum from "$lib/Forum.svelte";
-  import { closeSettings, settings, toggleSettings } from "$lib/settingsView.svelte";
+  import { toggleSettings } from "$lib/settingsView.svelte";
   import {
     app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, newCanvas, moveFocus, noteFocus, showHints, openBrowser, refreshRepo, repoKey, scopeDir, setFollow, setPreset, setScope, startCreate, toggleFleet, toggleSidebar,
     isShown, showMode, sidebarModes, toggleSidebarRows, toggleUnfold, type SidebarMode,
@@ -131,7 +131,10 @@
       // ⌘= / ⌘- / ⌘0 are View menu shortcuts; ⌘+ (⇧=) doesn't match the menu's key equivalent.
       k === "+" ? () => zoom(0.1) :
       k === "," ? toggleSettings :
-      k === "w" && settings.open && inDrawer() ? closeSettings :
+      // In the drawer ⌘W closes its view and ⌘S / ⌘E are the view's (or nothing); elsewhere they go to the panes
+      k === "w" && inDrawer() ? closeDrawerView :
+      k === "s" && inDrawer() ? (skills.open ? saveSkill : agents.open ? saveAgentFile : null) :
+      k === "e" && !e.shiftKey && inDrawer() ? (skills.open ? toggleSkillMode : null) :
       k === "o" ? pickFolder :
       k === "p" ? openRecent :
       !app.workspace ? null :
@@ -139,21 +142,14 @@
       k === "g" && e.shiftKey ? () => showMode("git", false, true) :
       k === "b" && !e.shiftKey ? toggleSidebar :
       k === "u" && e.shiftKey ? toggleUsage :
-      k === "w" && usage.open && inDrawer() ? closeUsage :
       k === "k" && e.shiftKey ? toggleSkills :
-      k === "w" && skills.open && inDrawer() ? closeSkills :
-      k === "s" && skills.open && inDrawer() ? saveSkill :
-      k === "e" && skills.open && inDrawer() ? toggleSkillMode :
       k === "m" && e.shiftKey ? toggleMcp :
-      k === "w" && mcp.open && inDrawer() ? closeMcp :
       k === "a" && e.shiftKey ? toggleAgents :
-      k === "w" && agents.open && inDrawer() ? closeAgents :
       k === "j" && e.shiftKey ? toggleFleet :
       k === "y" && e.shiftKey ? toggleWar :
       k === "w" && (war.open || forum.open) && war.dock ? closeDock :
       k === "w" && war.open ? closeWar :
       k === "w" && forum.open ? closeForum :
-      k === "s" && agents.open && inDrawer() ? saveAgentFile :
       // ⌥⌘0…5: Custom, then the layout presets (by key position: ⌥ turns the digits into other characters)
       e.altKey && /^Digit[0-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1] ?? "custom") :
       // ⇧⌘ + arrows: focus the pane that way, from any pane (terminals pass ⌘ keys on; editors' select-to-edge loses out)

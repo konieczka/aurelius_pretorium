@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inDrawer } from "./drawerView.svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { ask, message } from "@tauri-apps/plugin-dialog";
   import { Link2, Plus, RefreshCw, Search, Trash2, TriangleAlert, Unlink, X } from "@lucide/svelte";
@@ -113,7 +114,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (e.key !== "Escape" || e.defaultPrevented || !inDrawer()) return;
     if (skills.creating) skills.creating = null;
     else if (!(e.target as Element).closest?.("input, textarea")) closeSkills();
   }
