@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type GhLabel = { name: string; color: string };
 type Nodes<T> = { nodes: T[] };
+/** A list GitHub cut at a page: `totalCount` says how many there are in all. */
+type Page<T> = Nodes<T> & { totalCount: number };
 export type GhPull = {
   number: number;
   title: string;
@@ -44,13 +46,19 @@ export type GhRepo = {
   url: string;
   viewerPermission: string;
   defaultBranchRef: { name: string } | null;
-  open: Nodes<GhPull>;
-  done: Nodes<GhPull>;
-  openIssues: Nodes<GhIssue>;
-  doneIssues: Nodes<GhIssue>;
+  open: Page<GhPull>;
+  done: Page<GhPull>;
+  openIssues: Page<GhIssue>;
+  doneIssues: Page<GhIssue>;
 };
+/** The backend's SyncState (github.rs). */
 export type GhState = "live" | "stale" | "noauth" | "nogh" | "none" | "limited";
-export type GhView = { state: GhState; message: string; remote: { name: string; host: string; slug: string } | null; data: GhRepo | null; fetchedAt: number };
+export type GhView = { state: GhState; message: string; remote: { name: string; host: string; slug: string } | null; data: GhRepo | null; fetchedAt: number; limitedUntil: number };
+
+/** Whether GitHub can be written to now: not while offline, signed out or without gh. */
+export const writable = (v: GhView | null) => v?.state === "live" || v?.state === "limited";
+/** Why writing is off, for a disabled button's title. */
+export const whyReadOnly = (v: GhView | null) => (writable(v) ? "" : "Offline or signed out: GitHub is read-only until it's back");
 
 export const ghForum = (repo: string, force = false) => invoke<GhView>("gh_forum", { repo, force, background: !document.hasFocus() });
 export const gh = (repo: string, args: string[], input?: string) => invoke<string>("gh", { repo, args, input: input ?? null });
@@ -65,12 +73,14 @@ export function syncLine(v: GhView | null, now = Date.now()): { tone: "ok" | "wa
       const s = Math.max(0, Math.round((now - v.fetchedAt) / 1000));
       return { tone: "ok", text: `${where} · ${v.fetchedAt ? (s < 60 ? "up to date" : `changed ${ago(v.fetchedAt, now)} ago`) : "up to date"}` };
     }
-    case "limited":
-      return { tone: "warn", text: `${where} · GitHub's rate limit is low: checking every 2 minutes` };
+    case "limited": {
+      const until = v.limitedUntil > now ? ` until ${new Date(v.limitedUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
+      return { tone: "warn", text: `${where} · GitHub's rate limit is low: checking every 2 minutes${until}` };
+    }
     case "stale":
       return { tone: "warn", text: `${where} · offline${at ? `, showing what was there at ${at}` : ""}${v.message ? ` (${v.message})` : ""}` };
     case "noauth":
-      return { tone: "bad", text: "gh isn't signed in: run gh auth login in a terminal" };
+      return { tone: "bad", text: "gh isn't signed in: click to sign in" };
     case "nogh":
       return { tone: "bad", text: "gh isn't installed: brew install gh. Local still works." };
     case "none":
@@ -120,7 +130,22 @@ export const act = {
   reopen: (repo: string, kind: "issue" | "pr", n: number) => gh(repo, [kind, "reopen", String(n)]),
   review: (repo: string, n: number, how: "approve" | "request-changes" | "comment", body: string) => gh(repo, ["pr", "review", String(n), `--${how}`, "--body-file", "-"], body),
   ready: (repo: string, n: number, undo = false) => gh(repo, ["pr", "ready", String(n), ...(undo ? ["--undo"] : [])]),
-  merge: (repo: string, n: number, how: MergeHow, deleteBranch: boolean) => gh(repo, ["pr", "merge", String(n), `--${how}`, ...(deleteBranch ? ["--delete-branch"] : [])]),
+  merge: (repo: string, n: number, how: MergeHow, deleteBranch: boolean, auto = false) =>
+    gh(repo, ["pr", "merge", String(n), `--${how}`, ...(deleteBranch ? ["--delete-branch"] : []), ...(auto ? ["--auto"] : [])]),
+  /** Labels and assignees: each change one flag, so only what moved is sent. */
+  edit: (repo: string, kind: "issue" | "pr", n: number, change: { addLabels?: string[]; removeLabels?: string[]; addAssignees?: string[]; removeAssignees?: string[] }) =>
+    gh(repo, [
+      kind,
+      "edit",
+      String(n),
+      ...(change.addLabels ?? []).flatMap((l) => ["--add-label", l]),
+      ...(change.removeLabels ?? []).flatMap((l) => ["--remove-label", l]),
+      ...(change.addAssignees ?? []).flatMap((a) => ["--add-assignee", a]),
+      ...(change.removeAssignees ?? []).flatMap((a) => ["--remove-assignee", a]),
+    ]),
+  /** A comment on one line of a PR's diff: gh has no subcommand, so one review through the API, its JSON on stdin. */
+  lineComment: (repo: string, slug: string, n: number, commit: string, path: string, line: number, body: string) =>
+    gh(repo, ["api", "--method", "POST", `repos/${slug}/pulls/${n}/reviews`, "--input", "-"], JSON.stringify({ commit_id: commit, event: "COMMENT", comments: [{ path, line, side: "RIGHT", body }] })),
   develop: (repo: string, n: number, name: string, base: string) => gh(repo, ["issue", "develop", String(n), "--name", name, "--base", base]),
   rerunFailed: (repo: string, runId: string) => gh(repo, ["run", "rerun", runId, "--failed"]),
 };
@@ -128,10 +153,10 @@ export const act = {
 /** One item's page: body, comments, reviews and checks, read when it's opened. */
 export type GhComment = { author: { login: string } | null; body: string; createdAt: string; state?: string };
 export type GhCheck = { name?: string; context?: string; status?: string; conclusion?: string; state?: string; detailsUrl?: string; targetUrl?: string; workflowName?: string };
-export type GhDetail = { number: number; title: string; body: string; state: string; url: string; author: { login: string } | null; createdAt: string; comments: GhComment[]; reviews?: GhComment[]; statusCheckRollup?: GhCheck[]; files?: { path: string; additions: number; deletions: number }[]; headRefName?: string; baseRefName?: string; isDraft?: boolean; mergeable?: string; reviewDecision?: string; labels?: GhLabel[] };
+export type GhDetail = { number: number; title: string; body: string; state: string; url: string; author: { login: string } | null; createdAt: string; comments: GhComment[]; reviews?: GhComment[]; statusCheckRollup?: GhCheck[]; files?: { path: string; additions: number; deletions: number }[]; headRefName?: string; headRefOid?: string; baseRefName?: string; isDraft?: boolean; mergeable?: string; reviewDecision?: string; labels?: GhLabel[]; assignees?: { login: string }[] };
 
 export function detail(repo: string, kind: "issue" | "pr", n: number) {
-  const fields = kind === "issue" ? "number,title,body,state,url,author,createdAt,comments,labels" : "number,title,body,state,url,author,createdAt,comments,reviews,statusCheckRollup,files,headRefName,baseRefName,isDraft,mergeable,reviewDecision,labels";
+  const fields = kind === "issue" ? "number,title,body,state,url,author,createdAt,comments,labels,assignees" : "number,title,body,state,url,author,createdAt,comments,reviews,statusCheckRollup,files,headRefName,headRefOid,baseRefName,isDraft,mergeable,reviewDecision,labels,assignees";
   return gh(repo, [kind, "view", String(n), "--json", fields]).then((t) => JSON.parse(t) as GhDetail);
 }
 

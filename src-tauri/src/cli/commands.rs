@@ -26,10 +26,13 @@ pub fn run(cmd: &str, args: &Args) -> Out {
 
 // ---- helpers ----
 
-/// `12`, `L-12` or `#12` → 12.
+/// `12` or `L-12` → 12. `#12` is GitHub's, so it's refused rather than read as L-12.
 fn number(args: &Args, at: usize) -> R<i64> {
     let raw = args.pos.get(at).ok_or_else(|| Fail::Usage("which one? Give its number, like 12 or L-12".into()))?;
-    raw.trim_start_matches("L-").trim_start_matches("l-").trim_start_matches('#').parse().map_err(|_| Fail::Usage(format!("{raw} isn't a number like 12 or L-12")))
+    if raw.starts_with('#') {
+        return Err(Fail::Usage(format!("{raw} is on GitHub: use gh (pretorium only works on local items, like L-12)")));
+    }
+    raw.trim_start_matches("L-").trim_start_matches("l-").parse().map_err(|_| Fail::Usage(format!("{raw} isn't a number like 12 or L-12")))
 }
 
 fn not_found(e: String) -> Fail {
@@ -190,26 +193,7 @@ fn show(args: &Args, repo: &Path, kind: Kind, it: &Item) {
 
 /// gh, run against the repo's GitHub repository, with `input` on stdin; its stdout.
 fn gh(repo: &Path, args: &[&str], input: &str) -> R<String> {
-    use std::io::Write;
-    let remote = super::doctor::github_remote(repo).ok_or("This repository has no GitHub remote")?;
-    let mut child = std::process::Command::new("gh")
-        .args(args)
-        .current_dir(repo)
-        .env("GH_REPO", format!("{}/{}", remote.host, remote.slug))
-        .env("GH_PROMPT_DISABLED", "1")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| Fail::Error(format!("Couldn't run gh: {e}")))?;
-    if let Some(mut s) = child.stdin.take() {
-        s.write_all(input.as_bytes()).map_err(|e| e.to_string())?;
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(Fail::Error(String::from_utf8_lossy(&out.stderr).trim().to_string()));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    crate::forum::github::run_gh(repo, args, Some(input)).map_err(Fail::Error)
 }
 
 /// The number at the end of the URL gh prints for what it created.
@@ -685,7 +669,7 @@ fn pr(repo: &Path, sub: &str, args: &Args) -> Out {
             if let Some(bad) = ids.iter().find(|i| !known.contains(i)) {
                 return Err(Fail::NotFound(format!("L-{n} has no comment {bad}")));
             }
-            local::comment_mark(repo, &ids, if args.has("unresolve") { "unresolve" } else { "resolve" }, now)?;
+            local::comment_mark(repo, &ids, if args.has("unresolve") { local::Mark::Unresolve } else { local::Mark::Resolve }, now)?;
             println!("{} {} comment{} on L-{n}.", if args.has("unresolve") { "Reopened" } else { "Resolved" }, ids.len(), if ids.len() == 1 { "" } else { "s" });
             Ok(())
         }
@@ -823,7 +807,7 @@ fn pr(repo: &Path, sub: &str, args: &Args) -> Out {
                 return Err(Fail::Error(format!("L-{} is already on GitHub as #{g}", it.number)));
             }
             let (head, base) = (it.head_ref_name.clone().unwrap_or_default(), it.base_ref_name.clone().unwrap_or_default());
-            let remote = super::doctor::github_remote(repo).ok_or("This repository has no GitHub remote")?;
+            let remote = crate::forum::github::github_remote(repo).ok_or("This repository has no GitHub remote")?;
             if !confirm(args, &format!("Push {head} to {} and open L-{} on GitHub?", remote.name, it.number))? {
                 println!("Nothing changed.");
                 return Ok(());
@@ -846,6 +830,15 @@ fn pr(repo: &Path, sub: &str, args: &Args) -> Out {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_numbers_only() {
+        let at = |n: &str| number(&Args::parse(&["view".to_string(), n.to_string()]).ok().unwrap(), 1);
+        assert_eq!(at("12").ok(), Some(12));
+        assert_eq!(at("L-12").ok(), Some(12));
+        assert!(matches!(at("#12"), Err(Fail::Usage(_))), "#12 is GitHub's");
+        assert!(matches!(at("x"), Err(Fail::Usage(_))));
+    }
 
     #[test]
     fn reads_the_number_gh_prints() {

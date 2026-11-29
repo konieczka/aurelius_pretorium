@@ -5,7 +5,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { ArrowLeft, ExternalLink } from "@lucide/svelte";
   import { openReview } from "./forumView.svelte";
-  import { act, ago, checkOutcome, detail, labelInk, runIdOf, type GhDetail, type GhView, type MergeHow } from "./gh";
+  import { act, ago, checkOutcome, detail, labelInk, runIdOf, whyReadOnly, writable, type GhDetail, type GhView, type MergeHow } from "./gh";
   import { blockLinks, renderMarkdown } from "./markdown";
 
   let { repo, kind, number, view, branches, mergeStrategy, onclose }: { repo: string; kind: "issue" | "pr"; number: number; view: GhView; branches: string[]; mergeStrategy: string; onclose: () => void } = $props();
@@ -17,6 +17,10 @@
   let draft = $state("");
   let how = $state<MergeHow>("merge");
   let deleteBranch = $state(true);
+  let auto = $state(false); // merge once the required checks pass
+  // Busy with an action, or GitHub can't be written to now (offline, signed out)
+  const locked = $derived(!!busy || !writable(view));
+  const lockedWhy = $derived(whyReadOnly(view));
   $effect(() => {
     how = (["merge", "squash", "rebase"].includes(mergeStrategy) ? mergeStrategy : "merge") as MergeHow;
   });
@@ -71,14 +75,52 @@
 
   async function merge() {
     if (!d) return;
-    const ok = await ask(`${how === "squash" ? "Squash and merge" : how === "rebase" ? "Rebase and merge" : "Merge"} #${d.number} into ${d.baseRefName}${deleteBranch ? `, then delete ${d.headRefName} on GitHub` : ""}?`, { title: "Merge pull request", kind: "warning" });
-    if (ok) run("merge", () => act.merge(repo, d!.number, how, deleteBranch), "Merged.");
+    const ok = await ask(`${how === "squash" ? "Squash and merge" : how === "rebase" ? "Rebase and merge" : "Merge"} #${d.number} into ${d.baseRefName}${auto ? " once its checks pass" : ""}${deleteBranch ? `, then delete ${d.headRefName} on GitHub` : ""}?`, { title: "Merge pull request", kind: "warning" });
+    if (ok) run("merge", () => act.merge(repo, d!.number, how, deleteBranch, auto), auto ? "It merges once its checks pass." : "Merged.");
   }
   async function close(notPlanned = false) {
     if (!d) return;
     const ok = await ask(`Close #${d.number}${kind === "issue" ? (notPlanned ? " as not planned" : " as completed") : ""}?`, { title: kind === "pr" ? "Close pull request" : "Close issue", kind: "warning" });
     if (ok) run("close", () => (draft.trim() ? act.comment(repo, kind, d!.number, draft).then(() => (draft = "")) : Promise.resolve()).then(() => act.close(repo, kind, d!.number, notPlanned)));
   }
+  // ---- labels and assignees: edited as comma lists, sent as what was added and removed ----
+  let editing = $state(false);
+  let labelsText = $state("");
+  let assigneesText = $state("");
+  const words = (t: string) => [...new Set(t.split(",").map((w) => w.trim()).filter(Boolean))];
+  function startEdit() {
+    labelsText = (d?.labels ?? []).map((l) => l.name).join(", ");
+    assigneesText = (d?.assignees ?? []).map((a) => a.login).join(", ");
+    editing = true;
+  }
+  function saveEdit() {
+    if (!d) return;
+    const [wasL, wasA] = [(d.labels ?? []).map((l) => l.name), (d.assignees ?? []).map((a) => a.login)];
+    const [nowL, nowA] = [words(labelsText), words(assigneesText)];
+    const change = {
+      addLabels: nowL.filter((l) => !wasL.includes(l)),
+      removeLabels: wasL.filter((l) => !nowL.includes(l)),
+      addAssignees: nowA.filter((a) => !wasA.includes(a)),
+      removeAssignees: wasA.filter((a) => !nowA.includes(a)),
+    };
+    editing = false;
+    if (Object.values(change).some((v) => v.length)) run("edit", () => act.edit(repo, kind, d!.number, change));
+  }
+
+  // ---- a comment on one line of a file, as a one-comment review ----
+  let lineAt = $state<string | null>(null); // the file being commented on
+  let lineNo = $state(1);
+  let lineBody = $state("");
+  function sendLine() {
+    const [path, slug, commit] = [lineAt, view.remote?.slug, d?.headRefOid];
+    if (!d || !path || !slug || !commit || !lineBody.trim()) return;
+    run("line", async () => {
+      await act.lineComment(repo, slug, d!.number, commit, path, lineNo, lineBody);
+      lineAt = null;
+      lineBody = "";
+    }, `Commented on ${path}:${lineNo}.`);
+  }
+
   async function develop() {
     if (!d) return;
     const name = `issue-${d.number}-${d.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)}`;
@@ -107,8 +149,19 @@
       {#if kind === "pr"}<span class="mono">{d.headRefName} → {d.baseRefName}</span>{/if}
       <span>{d.author?.login ?? "ghost"} opened {ago(d.createdAt)} ago</span>
       {#each d.labels ?? [] as l (l.name)}<span class="label" style="background:#{l.color};color:{labelInk(l.color)}">{l.name}</span>{/each}
+      {#if d.assignees?.length}<span>assigned to {d.assignees.map((a) => a.login).join(", ")}</span>{/if}
+      <button type="button" class="link" disabled={locked} title={lockedWhy} onclick={startEdit}>Labels and assignees</button>
       {#if local}<button type="button" class="link" onclick={() => openReview(local)}>Review the diff</button>{/if}
     </div>
+
+    {#if editing}
+      <form class="edit" onsubmit={(e) => (e.preventDefault(), saveEdit())}>
+        <label>Labels <input bind:value={labelsText} placeholder="bug, ui" /></label>
+        <label>Assignees <input bind:value={assigneesText} placeholder="@me, octocat" /></label>
+        <button type="button" class="btn" onclick={() => (editing = false)}>Cancel</button>
+        <button type="submit" class="btn primary" disabled={locked}>Save</button>
+      </form>
+    {/if}
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="md" onclick={blockLinks}>{@html renderMarkdown(d.body || "_No description._")}</div>
@@ -122,14 +175,27 @@
         {/each}
       </ul>
       {#if failedRuns.length}
-        <button type="button" class="btn" disabled={!!busy} onclick={() => run("rerun", () => Promise.all(failedRuns.map((id) => act.rerunFailed(repo, id))), "Rerunning the failed jobs.")}>Rerun failed jobs</button>
+        <button type="button" class="btn" title={lockedWhy} disabled={locked} onclick={() => run("rerun", () => Promise.all(failedRuns.map((id) => act.rerunFailed(repo, id))), "Rerunning the failed jobs.")}>Rerun failed jobs</button>
       {/if}
     {/if}
 
     {#if kind === "pr" && d.files?.length}
       <h3>{d.files.length} file{d.files.length === 1 ? "" : "s"} changed</h3>
       <ul class="files">
-        {#each d.files as f (f.path)}<li><span class="mono">{f.path}</span><span class="add">+{f.additions}</span><span class="del">-{f.deletions}</span></li>{/each}
+        {#each d.files as f (f.path)}
+          <li>
+            <span class="mono">{f.path}</span><span class="add">+{f.additions}</span><span class="del">-{f.deletions}</span>
+            {#if open}<button type="button" class="link" disabled={locked} title={lockedWhy} onclick={() => ((lineAt = f.path), (lineNo = 1))}>Comment on a line</button>{/if}
+          </li>
+          {#if lineAt === f.path}
+            <li class="line-form">
+              <label>Line <input type="number" min="1" bind:value={lineNo} /></label>
+              <textarea bind:value={lineBody} rows="2" placeholder="Comment on line {lineNo} of the new version" aria-label="Line comment"></textarea>
+              <button type="button" class="btn" onclick={() => (lineAt = null)}>Cancel</button>
+              <button type="button" class="btn primary" disabled={locked || !lineBody.trim()} onclick={sendLine}>{busy === "line" ? "Sending…" : "Comment"}</button>
+            </li>
+          {/if}
+        {/each}
       </ul>
     {/if}
 
@@ -147,20 +213,20 @@
       <textarea bind:value={draft} rows="4" placeholder="Leave a comment (Markdown)" aria-label="Comment"></textarea>
       <div class="actions">
         {#if kind === "pr" && open}
-          <button type="button" class="btn" disabled={!!busy} onclick={() => send(() => act.review(repo, d!.number, "approve", draft), "approve")}>Approve</button>
-          <button type="button" class="btn" disabled={!!busy || !draft.trim()} onclick={() => send(() => act.review(repo, d!.number, "request-changes", draft), "changes")}>Request changes</button>
+          <button type="button" class="btn" title={lockedWhy} disabled={locked} onclick={() => send(() => act.review(repo, d!.number, "approve", draft), "approve")}>Approve</button>
+          <button type="button" class="btn" title={lockedWhy} disabled={locked || !draft.trim()} onclick={() => send(() => act.review(repo, d!.number, "request-changes", draft), "changes")}>Request changes</button>
         {/if}
         <span class="grow"></span>
         {#if open}
           {#if kind === "issue"}
-            <button type="button" class="btn" disabled={!!busy} onclick={develop}>Create a branch</button>
-            <button type="button" class="btn" disabled={!!busy} onclick={() => close(true)}>Close as not planned</button>
+            <button type="button" class="btn" title={lockedWhy} disabled={locked} onclick={develop}>Create a branch</button>
+            <button type="button" class="btn" title={lockedWhy} disabled={locked} onclick={() => close(true)}>Close as not planned</button>
           {/if}
-          <button type="button" class="btn" disabled={!!busy} onclick={() => close()}>{draft.trim() ? "Comment and close" : "Close"}</button>
+          <button type="button" class="btn" title={lockedWhy} disabled={locked} onclick={() => close()}>{draft.trim() ? "Comment and close" : "Close"}</button>
         {:else if d.state !== "MERGED"}
-          <button type="button" class="btn" disabled={!!busy} onclick={() => run("reopen", () => act.reopen(repo, kind, d!.number))}>Reopen</button>
+          <button type="button" class="btn" title={lockedWhy} disabled={locked} onclick={() => run("reopen", () => act.reopen(repo, kind, d!.number))}>Reopen</button>
         {/if}
-        <button type="button" class="btn primary" disabled={!!busy || !draft.trim()} onclick={() => send(() => act.comment(repo, kind, d!.number, draft), "comment")}>{busy === "comment" ? "Sending…" : "Comment"}</button>
+        <button type="button" class="btn primary" title={lockedWhy} disabled={locked || !draft.trim()} onclick={() => send(() => act.comment(repo, kind, d!.number, draft), "comment")}>{busy === "comment" ? "Sending…" : "Comment"}</button>
       </div>
     </div>
 
@@ -168,7 +234,7 @@
       <div class="merge">
         {#if d.isDraft}
           <span>This pull request is a draft.</span>
-          <button type="button" class="btn" disabled={!!busy} onclick={() => run("ready", () => act.ready(repo, d!.number))}>Ready for review</button>
+          <button type="button" class="btn" title={lockedWhy} disabled={locked} onclick={() => run("ready", () => act.ready(repo, d!.number))}>Ready for review</button>
         {:else}
           <span class:bad={d.mergeable === "CONFLICTING"}>{d.mergeable === "CONFLICTING" ? "It conflicts with the base branch: resolve that first." : d.reviewDecision === "CHANGES_REQUESTED" ? "Changes were requested." : "Ready to merge when you are."}</span>
           <select bind:value={how} aria-label="How to merge">
@@ -177,8 +243,9 @@
             <option value="rebase">Rebase</option>
           </select>
           <label class="small"><input type="checkbox" bind:checked={deleteBranch} /> Delete the branch</label>
-          <button type="button" class="btn" disabled={!!busy} onclick={() => run("draft", () => act.ready(repo, d!.number, true))}>Back to draft</button>
-          <button type="button" class="btn primary" disabled={!!busy || d.mergeable === "CONFLICTING"} onclick={merge}>{busy === "merge" ? "Merging…" : "Merge"}</button>
+          <label class="small" title="gh pr merge --auto: GitHub merges it once the required checks pass"><input type="checkbox" bind:checked={auto} /> When checks pass</label>
+          <button type="button" class="btn" title={lockedWhy} disabled={locked} onclick={() => run("draft", () => act.ready(repo, d!.number, true))}>Back to draft</button>
+          <button type="button" class="btn primary" title={lockedWhy} disabled={locked || d.mergeable === "CONFLICTING"} onclick={merge}>{busy === "merge" ? "Merging…" : "Merge"}</button>
         {/if}
       </div>
     {/if}
@@ -187,6 +254,23 @@
 </div>
 
 <style>
+  .edit,
+  .line-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 8px 0;
+  }
+  .edit input {
+    width: 180px;
+  }
+  .line-form input {
+    width: 64px;
+  }
+  .line-form textarea {
+    flex: 1 1 100%;
+  }
   .item {
     padding-top: 12px;
     font-size: 13px;

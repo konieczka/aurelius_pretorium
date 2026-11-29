@@ -118,6 +118,17 @@ pub enum Step {
     Keep(PathBuf, &'static str),
 }
 
+impl Step {
+    /// Whether it puts the skill where there was none (which needs the user's yes), rather than updating or repairing.
+    pub fn installs(&self) -> bool {
+        match self {
+            Step::Link { .. } => true,
+            Step::Write(entry) => state_at(entry).0 == State::Missing,
+            _ => false,
+        }
+    }
+}
+
 impl std::fmt::Display for Step {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
@@ -192,6 +203,9 @@ pub fn apply(steps: &[Step]) -> Res<()> {
     Ok(())
 }
 
+/// How many copies the launch's `refresh` updated, for the app's one-line notice.
+pub static UPDATED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Bring every installed, unedited copy up to date: after an app update, as the user agreed at `init`. Returns
 /// the copies it updated. Missing copies stay missing: installing needs a yes.
 pub fn refresh(home: &Path) -> Res<Vec<PathBuf>> {
@@ -248,6 +262,7 @@ mod tests {
         assert_eq!(folders(&h).len(), 2, "no ~/.gemini: Antigravity's folder is left out");
         assert!(places(&h).iter().all(|p| p.state == State::Missing));
 
+        assert!(plan(&dirs(&h), false).iter().all(Step::installs), "a fresh install only installs");
         apply(&plan(&dirs(&h), false)).unwrap();
         let p = places(&h);
         assert!(p.iter().all(|p| p.state == State::Current), "{p:?}");
@@ -260,6 +275,7 @@ mod tests {
         std::fs::write(real.join(MANIFEST), format!("{{\"app\":\"0.4.0\",\"hash\":\"{}\"}}", hash("old"))).unwrap();
         assert_eq!(places(&h)[0].state, State::Outdated);
         assert_eq!(places(&h)[1].state, State::Outdated, "the link reads the same copy");
+        assert!(!plan(&dirs(&h), false).iter().any(Step::installs), "an update isn't an install");
         assert_eq!(refresh(&h).unwrap().len(), 2);
         assert_eq!(places(&h)[0].state, State::Current);
 

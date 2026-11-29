@@ -1,48 +1,67 @@
 <script lang="ts">
-  // Once per Mac: when no agent has the pretorium skill, offer to install it. Never installs without the click; "Not now"
-  // and setting it up both end it for good (Settings › Agents & CLI still has it). Shown in the window you're in.
+  // The pretorium skill's notices, bottom left, in the window you're in. One at a time:
+  // - missing: no agent has it. Offered once per Mac; never installs without the click.
+  // - modified: your copy was edited, so updates skip it. Offers the diff, replacing it, or keeping it (asked again
+  //   after the next app update).
+  // - updated: this launch brought unedited copies up to this version, as agreed at setup. Said once per version.
+  // Settings › Agents & CLI has the same fixes.
   import { invoke } from "@tauri-apps/api/core";
   import { Sparkles, X } from "@lucide/svelte";
   import { settings, toggleSettings } from "./settingsView.svelte";
+  import { app, runInTerminal } from "./state.svelte";
 
   type DoctorCheck = { id: string; status: string; message: string };
-  const KEY = "skillNotice"; // "done" once dismissed or set up
+  type Kind = "missing" | "modified" | "updated";
 
+  let kind = $state<Kind>("missing");
   let missing = $state<string[]>([]); // the agents without it
+  let version = $state("");
   let phase = $state<"hidden" | "offer" | "busy" | "done" | "failed">("hidden");
   let note = $state("");
 
-  const seen = () => {
+  // What's been answered, per notice: "done" (missing), or the app version it was for (modified, updated)
+  const KEYS: Record<Kind, string> = { missing: "skillNotice", modified: "skillModifiedKept", updated: "skillUpdatedSeen" };
+  const read = (k: Kind) => {
     try {
-      return localStorage.getItem(KEY) === "done";
+      return localStorage.getItem(KEYS[k]);
     } catch {
-      return false;
+      return null;
     }
   };
-  const finish = () => {
+  const finish = (k = kind) => {
     try {
-      localStorage.setItem(KEY, "done");
+      localStorage.setItem(KEYS[k], k === "missing" ? "done" : version);
     } catch {}
   };
 
   // A moment after launch, so it doesn't land on top of the app opening
   $effect(() => {
-    if (seen()) return;
     const t = setTimeout(async () => {
-      if (seen() || !document.hasFocus()) return;
-      const checks = await invoke<DoctorCheck[] | null>("pretorium_doctor", { repo: null }).catch(() => null);
+      if (!document.hasFocus()) return;
+      const [checks, updated] = await Promise.all([
+        invoke<DoctorCheck[] | null>("pretorium_doctor", { repo: null }).catch(() => null),
+        invoke<string | null>("pretorium_skill_updated").catch(() => null),
+      ]);
       const lacking = (checks ?? []).filter((c) => c.id === "skill.installed");
-      if (!lacking.length) return;
-      missing = lacking.flatMap((c) => c.message.split(":")[0].split(", "));
+      const edited = (checks ?? []).some((c) => c.id === "skill.modified");
+      version = updated ?? "";
+      if (lacking.length && read("missing") !== "done") {
+        missing = lacking.flatMap((c) => c.message.split(":")[0].split(", "));
+        kind = "missing";
+      } else if (edited && updated && read("modified") !== updated) kind = "modified";
+      else if (updated && read("updated") !== updated) kind = "updated";
+      else return;
+      // Claimed before showing, so a second window doesn't say it too
+      if (kind === "updated") finish();
       phase = "offer";
     }, 4000);
     return () => clearTimeout(t);
   });
 
-  async function setUp() {
+  async function fix(id: "skill.installed" | "skill.modified") {
     phase = "busy";
     try {
-      const done = await invoke<{ ok: boolean; message: string }[]>("pretorium_fix", { ids: ["skill.installed"], force: false, repo: null });
+      const done = await invoke<{ ok: boolean; message: string }[]>("pretorium_fix", { ids: [id], force: id === "skill.modified", repo: null });
       const failed = done.find((d) => !d.ok);
       if (failed) throw failed.message;
       finish();
@@ -61,24 +80,39 @@
     if (!settings.open) toggleSettings();
     later();
   }
+  // The CLI prints it with git's coloring; Pretorium terminals have it on PATH
+  function diff() {
+    runInTerminal(app.workspace, "pretorium skill diff");
+  }
 </script>
 
 {#if phase !== "hidden"}
-  <div class="skill-notice glass-float" role="dialog" aria-label="Set up the pretorium skill">
+  <div class="skill-notice glass-float" role="dialog" aria-label="The pretorium skill">
     <span class="mark"><Sparkles size={15} strokeWidth={1.75} /></span>
     <div class="text">
       {#if phase === "done"}
-        <b>Your agents know Pretorium now</b>
+        <b>{kind === "modified" ? "Your agents have the new skill" : "Your agents know Pretorium now"}</b>
         <span>They can read and open issues and pull requests with the pretorium command.</span>
       {:else if phase === "failed"}
         <b>Couldn't install the skill</b>
         <span>{note}</span>
         <div class="actions"><button class="btn" onclick={details}>Open Settings</button><button class="btn ghost" onclick={later}>Dismiss</button></div>
+      {:else if kind === "updated"}
+        <b>Pretorium skill updated ({version})</b>
+        <span>Your agents' copies now match this version of the app.</span>
+      {:else if kind === "modified"}
+        <b>Your pretorium skill was edited</b>
+        <span>So {version} didn't update it. Compare it with the new one, replace it, or keep yours.</span>
+        <div class="actions">
+          {#if app.workspace}<button class="btn" disabled={phase === "busy"} onclick={diff}>Show the diff</button>{/if}
+          <button class="btn primary" disabled={phase === "busy"} onclick={() => fix("skill.modified")}>{phase === "busy" ? "Replacing…" : "Replace"}</button>
+          <button class="btn ghost" disabled={phase === "busy"} onclick={later}>Keep mine</button>
+        </div>
       {:else}
         <b>Teach your agents Pretorium?</b>
         <span>Installs the pretorium skill for {missing.join(", ")}, so they can work with this project's issues and pull requests.</span>
         <div class="actions">
-          <button class="btn primary" disabled={phase === "busy"} onclick={setUp}>{phase === "busy" ? "Installing…" : "Set up"}</button>
+          <button class="btn primary" disabled={phase === "busy"} onclick={() => fix("skill.installed")}>{phase === "busy" ? "Installing…" : "Set up"}</button>
           <button class="btn ghost" disabled={phase === "busy"} onclick={later}>Not now</button>
           <button class="link" disabled={phase === "busy"} onclick={details}>Details</button>
         </div>

@@ -26,6 +26,22 @@ pub fn root(repo: &Path) -> PathBuf {
     repo.join(DIR)
 }
 
+/// The newest change under `.pretorium` (ms): the poll compares it to notice what the CLI or an agent wrote.
+pub fn stamp(repo: &Path) -> i64 {
+    let ms = |m: std::fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+    [Kind::Issue, Kind::Pull]
+        .iter()
+        .flat_map(|k| {
+            let dir = root(repo).join(k.dir());
+            // The folder's own time covers deletions; each file's covers appends and rewrites
+            let own = std::fs::metadata(&dir).map(ms).unwrap_or(0);
+            let files = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(ms);
+            std::iter::once(own).chain(files).collect::<Vec<_>>()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Create the folder (and keep it out of git) on first write.
 fn ensure(repo: &Path) -> Res<PathBuf> {
     let dir = root(repo);
@@ -476,6 +492,9 @@ pub fn comment(repo: &Path, kind: Kind, n: i64, body: &str, now: i64) -> Res<i64
     if body.is_empty() {
         return Err("A comment needs some text".into());
     }
+    if let Some(g) = get(repo, kind, n)?.github {
+        return Err(format!("L-{n} was published to GitHub as #{g}: comment there"));
+    }
     let id = new_id(now);
     append(repo, kind, n, &Entry { t: "comment".into(), id, at: iso(now), author: author(), body: body.into(), ..Default::default() })?;
     Ok(id)
@@ -684,8 +703,29 @@ fn thread_of(repo: &Path, id: i64) -> Res<(Kind, i64)> {
     Err(format!("No comment {id}"))
 }
 
-/// Mark comments resolve | unresolve | sent | delete, wherever they are.
-pub fn comment_mark(repo: &Path, ids: &[i64], t: &str, now: i64) -> Res<()> {
+/// What can be marked on a comment, after it was written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mark {
+    Resolve,
+    Unresolve,
+    Sent,
+    Delete,
+}
+
+impl Mark {
+    /// Its `t` in the thread file
+    fn word(self) -> &'static str {
+        match self {
+            Mark::Resolve => "resolve",
+            Mark::Unresolve => "unresolve",
+            Mark::Sent => "sent",
+            Mark::Delete => "delete",
+        }
+    }
+}
+
+/// Mark comments, wherever they are.
+pub fn comment_mark(repo: &Path, ids: &[i64], mark: Mark, now: i64) -> Res<()> {
     let mut by_thread: Vec<((Kind, i64), Vec<i64>)> = Vec::new();
     for &id in ids {
         let at = thread_of(repo, id)?;
@@ -695,12 +735,12 @@ pub fn comment_mark(repo: &Path, ids: &[i64], t: &str, now: i64) -> Res<()> {
         }
     }
     for ((kind, n), ids) in by_thread {
-        if t == "delete" {
+        if mark == Mark::Delete {
             for id in ids {
-                append(repo, kind, n, &Entry { t: "delete".into(), id, at: iso(now), author: author(), ..Default::default() })?;
+                append(repo, kind, n, &Entry { t: mark.word().into(), id, at: iso(now), author: author(), ..Default::default() })?;
             }
         } else {
-            append(repo, kind, n, &Entry { t: t.into(), ids, at: iso(now), author: author(), ..Default::default() })?;
+            append(repo, kind, n, &Entry { t: mark.word().into(), ids, at: iso(now), author: author(), ..Default::default() })?;
         }
     }
     Ok(())
@@ -894,11 +934,14 @@ mod tests {
         let c = comment_add(&r, &NewComment { branch: "agent/T-1-fix-it", path: "a.rs", line: Some(3), line_text: Some("x"), tip_sha: "abc", body: "Rename this" }, 5).unwrap();
         let pr = pull_of_branch(&r, "agent/T-1-fix-it").unwrap();
         assert_eq!((pr.title.as_str(), pr.issue), ("Fix it", Some(1)));
-        comment_mark(&r, &[c.id], "sent", 6).unwrap();
-        comment_mark(&r, &[c.id], "resolve", 7).unwrap();
+        let before = stamp(&r);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        comment_mark(&r, &[c.id], Mark::Sent, 6).unwrap();
+        assert!(stamp(&r) > before, "an append moves the stamp");
+        comment_mark(&r, &[c.id], Mark::Resolve, 7).unwrap();
         let l = comment_list(&r, "agent/T-1-fix-it");
         assert_eq!((l.len(), l[0].sent_at.is_some(), l[0].resolved_at.is_some()), (1, true, true));
-        comment_mark(&r, &[c.id], "delete", 8).unwrap();
+        comment_mark(&r, &[c.id], Mark::Delete, 8).unwrap();
         assert!(comment_list(&r, "agent/T-1-fix-it").is_empty());
 
         // Merging the branch merges its PR and closes the issue

@@ -171,11 +171,11 @@ async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
             }
             json(local::comment_add(Path::new(&comment.repo), &comment.new(), forum::now_ms()))
         }
-        "comment_delete" if in_fixtures(&s("repo")) => json(local::comment_mark(Path::new(&s("repo")), &[n("id")], "delete", forum::now_ms())),
-        "comment_resolve" if in_fixtures(&s("repo")) => json(local::comment_mark(Path::new(&s("repo")), &[n("id")], "resolve", forum::now_ms())),
+        "comment_delete" if in_fixtures(&s("repo")) => json(local::comment_mark(Path::new(&s("repo")), &[n("id")], local::Mark::Delete, forum::now_ms())),
+        "comment_resolve" if in_fixtures(&s("repo")) => json(local::comment_mark(Path::new(&s("repo")), &[n("id")], local::Mark::Resolve, forum::now_ms())),
         "comment_mark_sent" if in_fixtures(&s("repo")) => {
             let ids: Vec<i64> = arg(&a, "ids")?;
-            json(local::comment_mark(Path::new(&s("repo")), &ids, "sent", forum::now_ms()))
+            json(local::comment_mark(Path::new(&s("repo")), &ids, local::Mark::Sent, forum::now_ms()))
         }
         "check_run" if in_fixtures(&s("repo")) => json(the_forum().run_check(&s("repo"), &s("branch"), &s("name"), || {})),
         "check_cancel" => {

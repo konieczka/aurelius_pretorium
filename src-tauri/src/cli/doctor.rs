@@ -4,6 +4,7 @@ use serde::Serialize;
 use std::path::Path;
 
 use super::{install, skill};
+use crate::forum::github::{gh_default, github_remote, remotes};
 use crate::Res;
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -21,6 +22,8 @@ pub struct Check {
     pub group: &'static str,
     pub status: Status,
     pub message: String,
+    /// What to run or do about it, in words
+    #[serde(rename = "fix")]
     pub hint: Option<String>,
     pub fixable: bool,
 }
@@ -87,10 +90,15 @@ fn cli() -> Vec<Check> {
             if !path.split(':').any(|d| Path::new(d) == bin) {
                 out.push(check("cli.path", g, Status::Warn, format!("~/.local/bin isn't on PATH in {shell}")).hint("pretorium init --path").fixable());
             } else {
+                out.push(check("cli.path", g, Status::Ok, format!("~/.local/bin is on PATH in {shell}")));
+                let v = env!("CARGO_PKG_VERSION");
                 match install::first_on_path(&path).and_then(|p| std::fs::canonicalize(p).ok()) {
-                    Some(p) if p == exe => out.push(check("cli.path", g, Status::Ok, format!("pretorium is on PATH in {shell}"))),
-                    Some(p) => out.push(check("cli.path", g, Status::Warn, format!("{shell} runs another pretorium first: {}", skill::tilde(&p)))),
-                    None => out.push(check("cli.path", g, Status::Warn, format!("{shell} doesn't find pretorium"))),
+                    Some(p) if p == exe => out.push(check("cli.version", g, Status::Ok, format!("pretorium {v} on PATH is this app's"))),
+                    Some(p) => out.push(
+                        check("cli.version", g, Status::Fail, format!("{shell} runs another pretorium first: {}", skill::tilde(&p)))
+                            .hint("remove it or move ~/.local/bin ahead of it on PATH"),
+                    ),
+                    None => out.push(check("cli.version", g, Status::Warn, format!("{shell} doesn't find pretorium"))),
                 }
             }
         }
@@ -191,72 +199,13 @@ fn gh(repo: Option<&Path>) -> Check {
     }
 }
 
-/// A GitHub remote: its host and `owner/name`.
-#[derive(Debug, PartialEq, Clone, Serialize)]
-pub struct Remote {
-    pub name: String,
-    pub host: String,
-    pub slug: String,
-}
-
-/// `https://host/owner/repo(.git)`, `git@host:owner/repo(.git)` or `ssh://git@host/owner/repo` → (host, owner/repo).
-pub fn parse_remote(url: &str) -> Option<(String, String)> {
-    let url = url.trim();
-    let rest = if let Some(r) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).or_else(|| url.strip_prefix("ssh://")) {
-        let r = r.rsplit_once('@').map_or(r, |(_, h)| h);
-        r.split_once('/')?
-    } else {
-        let (user_host, path) = url.split_once(':')?;
-        (user_host.rsplit_once('@').map_or(user_host, |(_, h)| h), path)
-    };
-    let host = rest.0.split(':').next()?.to_string();
-    let slug = rest.1.trim_end_matches('/').trim_end_matches(".git");
-    let mut parts = slug.split('/');
-    let (owner, name) = (parts.next()?, parts.next()?);
-    if owner.is_empty() || name.is_empty() || parts.next().is_some() || !host.contains("github") {
-        return None;
-    }
-    Some((host, format!("{owner}/{name}")))
-}
-
-pub fn remotes(repo: &Path) -> Vec<Remote> {
-    let Some(o) = run_cmd(Some(repo), "git", &["remote", "-v"]) else { return vec![] };
-    let mut out: Vec<Remote> = Vec::new();
-    for line in String::from_utf8_lossy(&o.stdout).lines() {
-        let mut w = line.split_whitespace();
-        let (Some(name), Some(url)) = (w.next(), w.next()) else { continue };
-        if let Some((host, slug)) = parse_remote(url) {
-            if !out.iter().any(|r| r.name == name) {
-                out.push(Remote { name: name.into(), host, slug });
-            }
-        }
-    }
-    out
-}
-
-/// The GitHub repository gh works with here: its default when set, else the only GitHub remote, else `origin`.
-pub fn github_remote(repo: &Path) -> Option<Remote> {
-    let all = remotes(repo);
-    if all.len() > 1 {
-        let o = run_cmd(Some(repo), "gh", &["repo", "set-default", "--view"])?;
-        let set = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        if let Some(r) = all.iter().find(|r| r.slug == set || set.ends_with(&format!("/{}", r.slug))) {
-            return Some(r.clone());
-        }
-        return all.iter().find(|r| r.name == "origin").cloned();
-    }
-    all.into_iter().next()
-}
-
 fn repository(repo: &Path) -> Vec<Check> {
     let g = "Repository";
     let mut out = Vec::new();
     let all = remotes(repo);
     if all.is_empty() {
         out.push(check("repo.github", g, Status::Info, "No GitHub remote: only Local is available"));
-    } else if all.len() > 1
-        && run_cmd(Some(repo), "gh", &["repo", "set-default", "--view"]).is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim().is_empty())
-    {
+    } else if all.len() > 1 && gh_default(repo).is_some_and(|d| d.is_empty()) {
         let names: Vec<_> = all.iter().map(|r| format!("{} ({})", r.name, r.slug)).collect();
         out.push(check("repo.github", g, Status::Warn, format!("Several GitHub remotes and no gh default: {}", names.join(", "))).hint("gh repo set-default"));
     } else if let Some(r) = github_remote(repo) {
@@ -277,7 +226,7 @@ pub fn fix(ids: &[&str], force: bool, repo: Option<&Path>) -> Vec<(String, Res<S
     let mut out = Vec::new();
     for &id in ids {
         let r = match id {
-            "cli.link" => install::exe()
+            "cli.link" | "cli.version" => install::exe()
                 .filter(|e| install::bundled(e))
                 .ok_or_else(|| "Only an installed app links ~/.local/bin".to_string())
                 .and_then(|e| {
@@ -288,7 +237,11 @@ pub fn fix(ids: &[&str], force: bool, repo: Option<&Path>) -> Vec<(String, Res<S
             "skill.installed" | "skill.current" | "skill.links" | "skill.modified" if !skill_done => {
                 skill_done = true;
                 let force = force && ids.contains(&"skill.modified");
-                let steps = skill::plan(&dirs, force);
+                let mut steps = skill::plan(&dirs, force);
+                // Updating and repairing don't need a yes; putting the skill where it isn't does
+                if !ids.contains(&"skill.installed") {
+                    steps.retain(|s| !s.installs());
+                }
                 skill::apply(&steps).map(|_| {
                     let n = steps.iter().filter(|s| !matches!(s, skill::Step::Keep(..))).count();
                     format!("skill: {n} change{}", if n == 1 { "" } else { "s" })
@@ -315,17 +268,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_github_remotes() {
-        let gh = |h: &str, s: &str| Some((h.to_string(), s.to_string()));
-        assert_eq!(parse_remote("https://github.com/konieczka/pretorium.git"), gh("github.com", "konieczka/pretorium"));
-        assert_eq!(parse_remote("git@github.com:konieczka/pretorium.git"), gh("github.com", "konieczka/pretorium"));
-        assert_eq!(parse_remote("ssh://git@github.com/konieczka/pretorium"), gh("github.com", "konieczka/pretorium"));
-        assert_eq!(parse_remote("https://user:tok@github.acme.com/team/app/"), gh("github.acme.com", "team/app"));
-        assert_eq!(parse_remote("https://gitlab.com/a/b.git"), None);
-        assert_eq!(parse_remote("/local/path/repo"), None);
-    }
-
-    #[test]
     fn reads_versions() {
         assert_eq!(version("git version 2.47.1 (Apple Git-154)"), Some((2, 47)));
         assert_eq!(version("gh version 2.92.0 (2026-04-28)"), Some((2, 92)));
@@ -348,6 +290,12 @@ fn repo_at(dir: Option<String>) -> Option<std::path::PathBuf> {
 #[tauri::command]
 pub async fn pretorium_doctor(repo: Option<String>) -> Res<Vec<Check>> {
     crate::blocking(move || Ok(run(repo_at(repo).as_deref(), None))).await
+}
+
+/// The skill's version, if this launch updated installed copies to it (else None): the app says so once.
+#[tauri::command]
+pub fn pretorium_skill_updated() -> Option<&'static str> {
+    (skill::UPDATED.load(std::sync::atomic::Ordering::Relaxed) > 0).then_some(env!("CARGO_PKG_VERSION"))
 }
 
 /// Fix what the card's buttons name. The card asks first for anything that installs or edits a profile.

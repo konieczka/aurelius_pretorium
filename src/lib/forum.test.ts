@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { checkRows, checksSummary, checkState, reviewStatus, dirtyCount, mergeBlock, resolvePrompt, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
+import { agentOn, checkRows, checksSummary, checkState, reviewStatus, dirtyCount, mergeBlock, resolvePrompt, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
 
 test("a project is a repo's main checkout, however many of its worktrees are open", () => {
   const repos = {
@@ -217,4 +217,13 @@ test("a branch's checks come down to the worst of them", () => {
   expect(of("passed", "running")?.label).toBe("1 check running");
   expect(of("passed", "stale", "not-run")).toEqual({ state: "pending", label: "2 checks to run" });
   expect(of("stopped")?.state).toBe("pending");
+});
+
+test("the agent on a branch is its live run's, with what it's doing", () => {
+  const run = (branch: string, endedAt: number | null): Run => ({ id: 1, taskId: null, repo: "/r", branch, worktree: "/w", shellId: "s1", agent: "claude", executor: "", startedAt: 0, agentSeenAt: null, endedAt, endReason: null });
+  expect(agentOn([run("a", 5)], "a", {})).toBeNull();
+  expect(agentOn([run("a", null)], "b", {})).toBeNull();
+  const on = agentOn([run("a", null)], "a", { s1: { agent: "claude", busy: true, attention: false, asking: null } as never });
+  expect(on?.line).toBe("claude · " + on?.status?.label);
+  expect(on?.status?.id).toBe("working");
 });

@@ -3,26 +3,25 @@
   // show on the PRs whose branch they work on: GitHub can't know that.
   import { CircleCheck, CircleDot, CircleSlash, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } from "@lucide/svelte";
   import { shells } from "./agents.svelte";
-  import { reviewStatus, type Run } from "./forum";
-  import { act, ago, checksOf, labelInk, reviewOf, type GhIssue, type GhPull, type GhView } from "./gh";
+  import { invoke } from "@tauri-apps/api/core";
+  import { agentOn, type Run } from "./forum";
+  import { act, ago, checksOf, labelInk, reviewOf, whyReadOnly, writable, type GhIssue, type GhPull, type GhView } from "./gh";
 
   let { repo, view, kind, runs, branches, onopen }: { repo: string; view: GhView; kind: "pr" | "issue"; runs: Run[]; branches: string[]; onopen: (n: number) => void } = $props();
 
   let showing = $state<"open" | "closed">("open");
   let query = $state("");
   const d = $derived(view.data);
+  const page = $derived(d ? (kind === "pr" ? (showing === "open" ? d.open : d.done) : showing === "open" ? d.openIssues : d.doneIssues) : null);
   const items = $derived.by((): (GhPull | GhIssue)[] => {
-    if (!d) return [];
-    const list = kind === "pr" ? (showing === "open" ? d.open.nodes : d.done.nodes) : showing === "open" ? d.openIssues.nodes : d.doneIssues.nodes;
+    const list: (GhPull | GhIssue)[] = page?.nodes ?? [];
     const q = query.trim().toLowerCase();
     return q ? list.filter((i) => i.title.toLowerCase().includes(q) || String(i.number) === q.replace("#", "") || i.labels.nodes.some((l) => l.name.toLowerCase().includes(q))) : list;
   });
-  const openCount = $derived(d ? (kind === "pr" ? d.open.nodes.length : d.openIssues.nodes.length) : 0);
+  // The sync reads a page of each list: say so when there are more
+  const cut = $derived(page && page.totalCount > page.nodes.length ? page.totalCount : 0);
+  const openCount = $derived(d ? (kind === "pr" ? d.open.totalCount : d.openIssues.totalCount) : 0);
   const isPull = (i: GhPull | GhIssue): i is GhPull => "headRefName" in i;
-  const agentOn = (p: GhPull) => {
-    const live = runs.find((r) => r.branch === p.headRefName && !r.endedAt);
-    return live ? { agent: live.agent, status: reviewStatus(live, shells.all[live.shellId], false) } : null;
-  };
 
   // ---- new issue / PR ----
   let creating = $state(false);
@@ -50,7 +49,6 @@
       else {
         // gh pr create needs the branch on GitHub: push it first (sets its upstream, as a terminal push -u would)
         const remote = view.remote?.name ?? "origin";
-        const { invoke } = await import("@tauri-apps/api/core");
         await invoke<string>("git", { cwd: repo, args: ["push", "-u", remote, `${head}:${head}`] });
         await act.pullCreate(repo, head, base, title.trim(), body, draft);
       }
@@ -72,7 +70,7 @@
   </div>
   <input class="q" type="search" placeholder="Filter by title, #number or label" bind:value={query} aria-label="Filter" />
   {#if view.state !== "noauth" && view.state !== "nogh" && view.state !== "none"}
-    <button type="button" class="new" onclick={start} disabled={creating || (kind === "pr" && !candidates.length)} title={kind === "pr" && !candidates.length ? "No local branch without a pull request" : ""}>{kind === "pr" ? "New pull request" : "New issue"}</button>
+    <button type="button" class="new" onclick={start} disabled={creating || !writable(view) || (kind === "pr" && !candidates.length)} title={whyReadOnly(view) || (kind === "pr" && !candidates.length ? "No local branch without a pull request" : "")}>{kind === "pr" ? "New pull request" : "New issue"}</button>
   {/if}
 </div>
 
@@ -91,7 +89,7 @@
     {#if error}<p class="err">{error}</p>{/if}
     <div class="row end">
       <button type="button" class="ghost" onclick={() => (creating = false)}>Cancel</button>
-      <button type="submit" class="primary" disabled={!title.trim() || busy}>{busy ? (kind === "pr" ? "Pushing and creating…" : "Creating…") : kind === "pr" ? "Create pull request" : "Create issue"}</button>
+      <button type="submit" class="primary" disabled={!title.trim() || busy || !writable(view)} title={whyReadOnly(view)}>{busy ? (kind === "pr" ? "Pushing and creating…" : "Creating…") : kind === "pr" ? "Create pull request" : "Create issue"}</button>
     </div>
   </form>
 {/if}
@@ -122,7 +120,7 @@
           </span>
           <span class="side">
             {#if isPull(i)}
-              {@const a = agentOn(i)}
+              {@const a = agentOn(runs, i.headRefName, shells.all)}
               {@const c = checksOf(i)}
               {@const r = reviewOf(i)}
               {#if a}<span class="agent" title="An agent works on {i.headRefName}">{a.agent}{a.status ? ` · ${a.status.label}` : ""}</span>{/if}
@@ -136,9 +134,26 @@
       </li>
     {/each}
   </ul>
+  {#if cut && !query}
+    <p class="more">Showing the {page?.nodes.length} most recently updated of {cut}. <button type="button" class="link" onclick={() => invoke("open_url", { url: `${d?.url}/${kind === "pr" ? "pulls" : "issues"}?q=${encodeURIComponent(`is:${kind} is:${showing}`)}` }).catch(() => {})}>See all on GitHub</button></p>
+  {/if}
 {/if}
 
 <style>
+  .more {
+    margin: 10px 2px 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .more .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
   .bar {
     display: flex;
     flex-wrap: wrap;

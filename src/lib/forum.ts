@@ -91,6 +91,14 @@ export function reviewStatus(live: Run | undefined, shell: ShellNow | undefined,
   return id && { id, label: STATUS_LABELS[id] };
 }
 
+/** The agent working on `branch` now, if one is, and what it's doing; as a line: "claude · working". */
+export function agentOn(runs: Run[], branch: string, shellsNow: Record<string, ShellNow | undefined>) {
+  const live = runs.find((r) => r.branch === branch && !r.endedAt);
+  if (!live) return null;
+  const status = reviewStatus(live, shellsNow[live.shellId], false);
+  return { agent: live.agent, status, line: `${live.agent}${status ? ` · ${status.label}` : ""}` };
+}
+
 /** What to show for a task, worked out fresh each time: only its being open, done or dropped is stored. An agent idle at
  * its prompt hasn't finished, it's waiting for you: "Your turn". `changed`: its branch has work main doesn't. `conflicted`: that
  * work conflicts with main. */

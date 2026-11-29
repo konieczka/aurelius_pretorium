@@ -24,7 +24,7 @@
   }
 
   // ---- Agents & CLI: `pretorium doctor`'s checks, with its fixes ----
-  type DoctorCheck = { id: string; group: string; status: "ok" | "info" | "warn" | "fail"; message: string; hint: string | null; fixable: boolean };
+  type DoctorCheck = { id: string; group: string; status: "ok" | "info" | "warn" | "fail"; message: string; fix: string | null; fixable: boolean };
   let checks = $state<DoctorCheck[] | null>(null);
   let checkError = $state("");
   let fixing = $state("");
@@ -190,7 +190,7 @@
             <div class="act-row">
               <span class="act-label doc">
                 <b><span class="mark {c.status}" aria-label={c.status}>{c.status === "ok" ? "✓" : c.status === "info" ? "·" : c.status === "warn" ? "!" : "✕"}</span>{c.message}</b>
-                {#if c.hint && !fixable(c)}<span>Run <code>{c.hint}</code></span>{/if}
+                {#if c.fix && !fixable(c)}<span>Run <code>{c.fix}</code></span>{/if}
               </span>
               {#if fixable(c)}
                 <span class="act-clear">

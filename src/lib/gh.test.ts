@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { checkOutcome, labelInk, runIdOf, syncLine, type GhView } from "./gh";
+import { checkOutcome, labelInk, runIdOf, syncLine, writable, type GhView } from "./gh";
 
-const view = (v: Partial<GhView>): GhView => ({ state: "live", message: "", remote: { name: "origin", host: "github.com", slug: "o/r" }, data: null, fetchedAt: 0, ...v });
+const view = (v: Partial<GhView>): GhView => ({ state: "live", message: "", remote: { name: "origin", host: "github.com", slug: "o/r" }, data: null, fetchedAt: 0, limitedUntil: 0, ...v });
 
 test("the sync line says how fresh GitHub's side is, and what to do when it can't be", () => {
   expect(syncLine(view({ fetchedAt: 1_000 }), 5_000)).toEqual({ tone: "ok", text: "o/r · up to date" });
@@ -10,6 +10,16 @@ test("the sync line says how fresh GitHub's side is, and what to do when it can'
   expect(syncLine(view({ state: "stale", message: "offline" })).text).toContain("offline");
   expect(syncLine(view({ remote: { name: "o", host: "gh.acme.com", slug: "t/a" } }), 0).text.startsWith("gh.acme.com/t/a")).toBe(true);
   expect(syncLine(null).tone).toBe("warn");
+  const reset = new Date(2026, 0, 1, 14, 30).getTime();
+  expect(syncLine(view({ state: "limited", limitedUntil: reset }), reset - 60_000).text).toContain("until");
+  expect(syncLine(view({ state: "limited", limitedUntil: reset }), reset + 1).text).not.toContain("until");
+});
+
+test("GitHub is written to only while it's reachable and signed in", () => {
+  expect(writable(view({ state: "live" }))).toBe(true);
+  expect(writable(view({ state: "limited" }))).toBe(true);
+  for (const state of ["stale", "noauth", "nogh", "none"] as const) expect(writable(view({ state }))).toBe(false);
+  expect(writable(null)).toBe(false);
 });
 
 test("checks of both kinds read as one word", () => {

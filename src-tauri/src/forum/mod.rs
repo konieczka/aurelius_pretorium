@@ -257,6 +257,12 @@ pub async fn task_list(app: AppHandle, repo: String) -> Res<Vec<store::Task>> {
     with(app, move |_| Ok(local::task_list(Path::new(&repo)))).await
 }
 
+/// When `.pretorium` last changed (ms), for the page's poll to notice writes made outside the app.
+#[tauri::command]
+pub async fn forum_stamp(repo: String) -> Res<i64> {
+    crate::blocking(move || Ok(local::stamp(Path::new(&repo)))).await
+}
+
 /// The repo's local pull requests (`.pretorium/pulls`), newest first.
 #[tauri::command]
 pub async fn pull_list(app: AppHandle, repo: String) -> Res<Vec<local::Item>> {
@@ -337,17 +343,17 @@ pub async fn comment_add(app: AppHandle, comment: AddComment) -> Res<store::Comm
 
 #[tauri::command]
 pub async fn comment_delete(app: AppHandle, repo: String, id: i64) -> Res<()> {
-    change(app, move |_| local::comment_mark(Path::new(&repo), &[id], "delete", now_ms())).await
+    change(app, move |_| local::comment_mark(Path::new(&repo), &[id], local::Mark::Delete, now_ms())).await
 }
 
 #[tauri::command]
 pub async fn comment_resolve(app: AppHandle, repo: String, id: i64) -> Res<()> {
-    change(app, move |_| local::comment_mark(Path::new(&repo), &[id], "resolve", now_ms())).await
+    change(app, move |_| local::comment_mark(Path::new(&repo), &[id], local::Mark::Resolve, now_ms())).await
 }
 
 #[tauri::command]
 pub async fn comment_mark_sent(app: AppHandle, repo: String, ids: Vec<i64>) -> Res<()> {
-    change(app, move |_| local::comment_mark(Path::new(&repo), &ids, "sent", now_ms())).await
+    change(app, move |_| local::comment_mark(Path::new(&repo), &ids, local::Mark::Sent, now_ms())).await
 }
 
 #[tauri::command]

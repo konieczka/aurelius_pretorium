@@ -9,7 +9,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { GitBranch } from "@lucide/svelte";
   import { shells } from "./agents.svelte";
-  import { reviewStatus, type Run } from "./forum";
+  import { agentOn, type Run } from "./forum";
   import { ago, type GhView } from "./gh";
 
   let { repo, view, runs, worktrees, onopen }: { repo: string; view: GhView; runs: Run[]; worktrees: Record<string, string>; onopen: (n: number) => void } = $props();
@@ -48,10 +48,6 @@
   });
 
   const prOf = (b: string) => view.data && ([...view.data.open.nodes, ...view.data.done.nodes].find((p) => p.headRefName === b) ?? null);
-  const agentOn = (b: string) => {
-    const live = runs.find((r) => r.branch === b && !r.endedAt);
-    return live ? `${live.agent}${(() => { const s = reviewStatus(live, shells.all[live.shellId], false); return s ? ` · ${s.label}` : ""; })()}` : "";
-  };
   async function remove(b: Branch) {
     if (!(await ask(`Delete ${b.name} on GitHub (${remote})? Its commits stay wherever else they are.`, { title: "Delete branch", kind: "warning" }))) return;
     try {
@@ -75,7 +71,7 @@
   <ul>
     {#each list as b (b.name)}
       {@const pr = prOf(b.name)}
-      {@const agent = agentOn(b.name)}
+      {@const agent = agentOn(runs, b.name, shells.all)?.line}
       <li>
         <span class="glyph"><GitBranch size={15} strokeWidth={1.5} /></span>
         <span class="main">

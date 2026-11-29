@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { listen } from "@tauri-apps/api/event";
+  import { invoke } from "@tauri-apps/api/core";
+  import { emit, listen } from "@tauri-apps/api/event";
   import { untrack } from "svelte";
   import { ChevronsUpDown, X } from "@lucide/svelte";
   import { shells } from "./agents.svelte";
@@ -16,7 +17,7 @@
   import ForumTasks from "./ForumTasks.svelte";
   import { pick } from "./QuickPick.svelte";
   import ReviewPage from "./ReviewPage.svelte";
-  import { app, refreshRepoIfStale } from "./state.svelte";
+  import { app, refreshRepoIfStale, runInTerminal } from "./state.svelte";
   import { disposeTerm } from "./Terminal.svelte";
   import WarDock from "./WarDock.svelte";
   import { war } from "./warView.svelte";
@@ -52,7 +53,7 @@
       if (at === repo) gh = v;
     } catch (e) {
       // Never reached GitHub at all (no gh_forum, say): only Local, as with no remote
-      if (at === repo) gh = { state: gh?.remote ? "stale" : "none", message: String(e), remote: gh?.remote ?? null, data: gh?.data ?? null, fetchedAt: gh?.fetchedAt ?? 0 };
+      if (at === repo) gh = { state: gh?.remote ? "stale" : "none", message: String(e), remote: gh?.remote ?? null, data: gh?.data ?? null, fetchedAt: gh?.fetchedAt ?? 0, limitedUntil: 0 };
     } finally {
       ghLooking = false;
     }
@@ -88,11 +89,22 @@
       look();
     });
   });
+  // What the CLI or an agent wrote to .pretorium: every window's pages hear it as a change, as for the app's own writes
+  let stamp: { repo: string; at: number } | null = null;
+  async function lookFiles() {
+    const at = repo;
+    const t = await invoke<number>("forum_stamp", { repo: at }).catch(() => null);
+    if (t === null || at !== repo) return;
+    if (stamp?.repo === at && t !== stamp.at) emit("tasks-changed");
+    stamp = { repo: at, at: t };
+  }
   $effect(() => {
     void shells.polled;
     untrack(() => {
+      if (document.visibilityState !== "visible") return;
+      lookFiles();
       const every = document.hasFocus() ? 5000 : 15_000;
-      if (document.visibilityState === "visible" && Date.now() - lookedAt >= every) look();
+      if (Date.now() - lookedAt >= every) look();
     });
   });
   $effect(() => {
@@ -139,6 +151,13 @@
   const pickTab = (t: ForumTab) => ((forum.tab = t), closeItem());
   const pickSource = (s: "github" | "local") => ((forum.source = s), closeItem());
 
+  // gh asks its questions in a terminal: one opens on the board with the login running
+  function signIn() {
+    const host = gh?.remote?.host ?? "github.com";
+    closeForum();
+    runInTerminal(repo, `gh auth login -h ${host}`);
+  }
+
   async function pickProject() {
     const v = await pick("Show which project?", projects.map((p) => ({ label: p.name, detail: p.key, hint: p.key === project?.key ? "showing" : "", value: p.key })));
     if (v) forum.repo = v;
@@ -176,7 +195,11 @@
         {/if}
       </div>
       {#if source === "github" && gh}
-        <button type="button" class="sync {sync.tone}" onclick={() => lookGitHub(true)} title="Check GitHub now"><span class="dot"></span>{sync.text}</button>
+        {#if gh.state === "noauth"}
+          <button type="button" class="sync {sync.tone}" onclick={signIn} title="Open a terminal with gh auth login"><span class="dot"></span>{sync.text}</button>
+        {:else}
+          <button type="button" class="sync {sync.tone}" onclick={() => lookGitHub(true)} title="Check GitHub now"><span class="dot"></span>{sync.text}</button>
+        {/if}
       {/if}
       {#if error}
         <p class="empty">Couldn't read this repository: {error}</p>
