@@ -1,6 +1,7 @@
 //! Browser tabs: one native webview per web tab, laid over its pane's body (the frontend sends where) and kept, like a
 //! terminal's shell, while the tab is hidden. They're children of the app's window, so pages render in WebKit with
-//! the app's own cookies and storage store, and remote pages get no IPC (Tauri refuses remote origins).
+//! the app's own cookies and storage store, and remote pages get no IPC (Tauri refuses remote origins). Tabs on this
+//! Mac's servers get a store per project (see data_store), sharing only the sign-ins of a few sites (see shared).
 
 use crate::{err, Res};
 use std::collections::HashMap;
@@ -392,6 +393,8 @@ pub async fn web_show(app: AppHandle, window: Window, id: String, url: String, p
         })
         .on_page_load(|wv, p| {
             let started = matches!(p.event(), tauri::webview::PageLoadEvent::Started);
+            #[cfg(target_os = "macos")]
+            shared::on_load(&wv, p.url(), started);
             emit_state(&wv, p.url(), None, Some(started));
             if !started {
                 find_icon(&wv);
@@ -462,6 +465,8 @@ pub async fn web_close(app: AppHandle, id: String) -> Res<()> {
     app.state::<Views>().0.lock().unwrap().retain(|_, v| *v != id);
     ZOOMS.lock().unwrap().get_or_insert_default().remove(&id);
     crate::logins::forget_tab(&id);
+    #[cfg(target_os = "macos")]
+    shared::forget_tab(&label(&id));
     match app.get_webview(&label(&id)) {
         Some(wv) => {
             #[cfg(target_os = "macos")]
@@ -564,9 +569,172 @@ pub fn focus_app(app: &AppHandle, window: &str) {
     }
 }
 
+/// Sites signed in to once and so everywhere: their cookies go between the app's store (public sites' tabs) and the
+/// project stores (localhost tabs), so a local app's "Sign in with Google" finds the session, and makes one for all.
+const SHARED: &[&str] = &["google.com", "youtube.com", "anthropic.com", "claude.ai", "openai.com", "chatgpt.com", "github.com"];
+
+/// Is a cookie or site for `domain` (".google.com", "accounts.google.com") one of the shared sites'?
+fn is_shared(domain: &str) -> bool {
+    let d = domain.trim_start_matches('.').to_ascii_lowercase();
+    SHARED.iter().any(|s| d == *s || d.strip_suffix(s).is_some_and(|rest| rest.ends_with('.')))
+}
+
+/// Shared sign-ins (SHARED), on WebKit's cookie stores. A project tab takes the app's store's shared cookies as each
+/// page starts loading. It gives them back only after it has been on a shared site itself (an OAuth flow), so
+/// signing out in one tab isn't undone by another project's old copy.
+/// shortcut: signing out inside a project tab doesn't reach the app's store (copies only set cookies); Sign out
+/// everywhere (sign_out) clears them all.
+#[cfg(target_os = "macos")]
+mod shared {
+    use super::is_shared;
+    use block2::RcBlock;
+    use objc2::{rc::Retained, MainThreadMarker};
+    use objc2_foundation::{NSArray, NSHTTPCookie, NSSet, NSUUID};
+    use objc2_web_kit::{WKHTTPCookieStore, WKWebView, WKWebsiteDataRecord, WKWebsiteDataStore, WKWebsiteDataTypeCookies};
+    use std::{cell::Cell, collections::HashSet, ffi::c_void, ptr::NonNull, rc::Rc, sync::Mutex};
+    use tauri::{Url, Webview};
+
+    /// Tabs that have been on a shared site since their last give-back: signing in, maybe.
+    static SIGNING_IN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+    /// Copy the shared sites' cookies `from` → `to`. Async: done when the stores get to it.
+    fn copy(from: &WKHTTPCookieStore, to: Retained<WKHTTPCookieStore>) {
+        let got = RcBlock::new(move |cookies: NonNull<NSArray<NSHTTPCookie>>| {
+            for c in unsafe { cookies.as_ref() }.iter() {
+                if is_shared(&c.domain().to_string()) {
+                    unsafe { to.setCookie_completionHandler(&c, None) };
+                }
+            }
+        });
+        unsafe { from.getAllCookies(&got) };
+    }
+
+    /// The app's store's shared cookies into this view's store (`into`), or back out to it. Main thread.
+    fn sync(view: *mut c_void, into: bool) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let app = unsafe { WKWebsiteDataStore::defaultDataStore(mtm) };
+        let own = unsafe { (*(view as *const WKWebView)).configuration().websiteDataStore() };
+        if Retained::as_ptr(&app) == Retained::as_ptr(&own) {
+            return; // a public sites' tab: it has the app's store
+        }
+        let (app, own) = unsafe { (app.httpCookieStore(), own.httpCookieStore()) };
+        if into { copy(&app, own) } else { copy(&own, app) }
+    }
+
+    /// A page of tab view `wv` started (`started`) or finished loading `url`.
+    pub fn on_load(wv: &Webview, url: &Url, started: bool) {
+        let id = wv.label().to_string();
+        let on_shared = url.host_str().is_some_and(is_shared);
+        let mut set = SIGNING_IN.lock().unwrap();
+        let set = set.get_or_insert_default();
+        let into = if started {
+            if on_shared {
+                set.insert(id.clone());
+            }
+            // Mid sign-in its own cookies are the fresh ones: the app's would put the old session back
+            if set.contains(&id) { return } else { true }
+        } else if set.contains(&id) {
+            if !on_shared {
+                set.remove(&id); // back from the shared site: what it signed in to is in its store now
+            }
+            false
+        } else {
+            return;
+        };
+        let _ = wv.with_webview(move |v| sync(v.inner(), into));
+    }
+
+    pub fn forget_tab(id: &str) {
+        SIGNING_IN.lock().unwrap().get_or_insert_default().remove(id);
+    }
+
+    /// Remove the shared sites' cookies from the app's store and every project's, then `done`. Main thread.
+    pub fn sign_out(done: impl Fn() + 'static) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        // One count per store being cleared, plus one held until the project stores are listed, so `done` runs once, after all
+        let pending = Rc::new(Cell::new(1usize));
+        let release = {
+            let pending = pending.clone();
+            Rc::new(move || {
+                pending.set(pending.get() - 1);
+                if pending.get() == 0 {
+                    done();
+                }
+            })
+        };
+        let clear = {
+            let release = release.clone();
+            move |store: Retained<WKWebsiteDataStore>| {
+                pending.set(pending.get() + 1);
+                let types = NSSet::from_slice(&[unsafe { WKWebsiteDataTypeCookies }]);
+                let (release, from, kinds) = (release.clone(), store.clone(), types.clone());
+                let got = RcBlock::new(move |records: NonNull<NSArray<WKWebsiteDataRecord>>| {
+                    let ours: Vec<_> = unsafe { records.as_ref() }.iter().filter(|r| is_shared(&unsafe { r.displayName() }.to_string())).collect();
+                    let release = release.clone();
+                    let gone = RcBlock::new(move || release());
+                    unsafe { from.removeDataOfTypes_forDataRecords_completionHandler(&kinds, &NSArray::from_retained_slice(&ours), &gone) };
+                });
+                unsafe { store.fetchDataRecordsOfTypes_completionHandler(&types, &got) };
+            }
+        };
+        clear(unsafe { WKWebsiteDataStore::defaultDataStore(mtm) });
+        // Project stores need macOS 14 (as data_store_identifier does); before it there's only the app's
+        if objc2::available!(macos = 14.0) {
+            let ids = RcBlock::new(move |ids: NonNull<NSArray<NSUUID>>| {
+                for id in unsafe { ids.as_ref() }.iter() {
+                    clear(unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm) });
+                }
+                release();
+            });
+            unsafe { WKWebsiteDataStore::fetchAllDataStoreIdentifiers(&ids, mtm) };
+        } else {
+            release();
+        }
+    }
+}
+
+/// Settings' Sign out everywhere: the shared sites' cookies go from every store, and open tabs reload without them.
+#[tauri::command]
+pub async fn web_sign_out_shared(app: AppHandle) -> Res<()> {
+    #[cfg(target_os = "macos")]
+    {
+        // Answer once every store is cleared, so Settings says "Signed out" only when it's true
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tx = std::cell::Cell::new(Some(tx));
+        let tabs = app.clone();
+        app.run_on_main_thread(move || {
+            shared::sign_out(move || {
+                for wv in tabs.webviews().into_values().filter(|w| w.label().starts_with(PREFIX)) {
+                    let _ = wv.reload();
+                }
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(());
+                }
+            })
+        })
+        .map_err(err)?;
+        rx.await.map_err(|_| "the cookie stores didn't answer".to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("shared sign-ins work only on macOS".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{data_store, error_page, icon_type};
+    use super::{data_store, error_page, icon_type, is_shared};
+
+    #[test]
+    fn shared_sign_ins_go_by_site_and_its_subdomains() {
+        assert!(is_shared(".google.com"));
+        assert!(is_shared("accounts.google.com"));
+        assert!(is_shared("Claude.ai"));
+        assert!(!is_shared("notgoogle.com"));
+        assert!(!is_shared("google.com.evil.dev"));
+        assert!(!is_shared("localhost"));
+    }
 
     #[test]
     fn each_project_keeps_its_own_store() {

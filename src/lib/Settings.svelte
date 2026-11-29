@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { inDrawer } from "./drawerView.svelte";
   import { Check, Monitor, Moon, Sun, X } from "@lucide/svelte";
   import { activity, clearActivity, setKeepDays, setRecording } from "./activityView.svelte";
@@ -6,7 +7,6 @@
   import { PALETTES, setMode, setPalette, theme, type Mode, type Palette } from "./theme.svelte";
   import { paletteName } from "./palette";
   import { effectivePaletteOf, paletteOf, setWorkspacePalette, ws } from "./workspaces.svelte";
-  import { invoke } from "@tauri-apps/api/core";
   import { app } from "./state.svelte";
 
   const modes: { id: Mode; label: string; icon: typeof Sun }[] = [
@@ -62,6 +62,14 @@
     void app.workspace;
     runDoctor();
   });
+  let signingOut = $state<"" | "ask" | "done">("");
+  let signOutNote = $state("");
+  async function signOut() {
+    const ok = await invoke("web_sign_out_shared").then(() => true, (e) => ((signOutNote = `Couldn't sign out: ${e}`), false));
+    if (ok) signOutNote = "Signed out";
+    signingOut = "done";
+    setTimeout(() => (signingOut = ""), ok ? 2000 : 6000);
+  }
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape" && !e.defaultPrevented && inDrawer() && !(e.target as Element).closest?.("input, textarea")) closeSettings();
@@ -208,6 +216,27 @@
         {/if}
       </div>
       <p class="hint">{fixNote || "Pretorium's terminals always have the command. An app update also updates the skill wherever you installed it and didn't edit it."}</p>
+    </section>
+
+    <section>
+      <h2>Browser</h2>
+      <p class="hint top">Sign in to Google, YouTube, Anthropic, Claude, OpenAI, ChatGPT or GitHub once and stay signed in in every browser tab. Your own servers' pages still keep their cookies apart, project by project.</p>
+      <div class="act">
+        <div class="act-row">
+          <span class="act-label"><b>Sign out everywhere</b><span>Signs you out of those sites in every tab and project.</span></span>
+          <span class="act-clear">
+            {#if signingOut === "ask"}
+              <span class="hint-inline">Sign out of them everywhere?</span>
+              <button class="act-btn" onclick={() => (signingOut = "")}>Cancel</button>
+              <button class="act-btn danger" onclick={signOut}>Sign Out</button>
+            {:else if signingOut === "done"}
+              <span class="hint-inline">{signOutNote}</span>
+            {:else}
+              <button class="act-btn danger" onclick={() => (signingOut = "ask")}>Sign Out…</button>
+            {/if}
+          </span>
+        </div>
+      </div>
     </section>
   </div>
 </div>
