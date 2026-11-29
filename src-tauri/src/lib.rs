@@ -93,10 +93,26 @@ pub(crate) fn clean_env() -> Vec<(String, String)> {
 static CLI_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 static LOGIN_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static LOGIN_PATH_TRIED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static FALLBACK_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// PATH from the user's login shell (Finder-launched apps lack Homebrew, nvm, ...), resolved once.
+/// PATH from the user's login shell (Finder-launched apps lack Homebrew, nvm, ...), kept once found. A shell too slow
+/// to answer (a busy login) isn't final: it's asked again, at most every 30 s, and meanwhile the usual bin folders do.
 pub(crate) fn login_path() -> &'static str {
-    LOGIN_PATH.get_or_init(|| cli::install::shell_path().unwrap_or_else(|| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".into()))
+    if let Some(p) = LOGIN_PATH.get() {
+        return p;
+    }
+    let mut tried = LOGIN_PATH_TRIED.lock().unwrap_or_else(|e| e.into_inner());
+    if tried.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(30)) {
+        *tried = Some(std::time::Instant::now());
+        if let Some(p) = cli::install::shell_path() {
+            return LOGIN_PATH.get_or_init(|| p);
+        }
+    }
+    FALLBACK_PATH.get_or_init(|| {
+        let h = std::env::var("HOME").unwrap_or_default();
+        format!("{h}/.local/bin:{h}/.bun/bin:{h}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+    })
 }
 
 /// The CLI runs in the user's own terminal: its PATH is the one to use.
