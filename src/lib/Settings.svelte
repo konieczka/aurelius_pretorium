@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { inDrawer } from "./drawerView.svelte";
   import { Check, Monitor, Moon, Sun, X } from "@lucide/svelte";
   import { activity, clearActivity, setKeepDays, setRecording } from "./activityView.svelte";
@@ -19,6 +20,13 @@
     await clearActivity().catch(() => {});
     clearing = "done";
     setTimeout(() => (clearing = ""), 2000);
+  }
+
+  let signingOut = $state<"" | "ask" | "done">("");
+  async function signOut() {
+    await invoke("web_sign_out_shared").catch(() => {});
+    signingOut = "done";
+    setTimeout(() => (signingOut = ""), 2000);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -130,6 +138,27 @@
               <span class="hint-inline">Deleted</span>
             {:else}
               <button class="act-btn danger" onclick={() => (clearing = "ask")}>Clear…</button>
+            {/if}
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Browser</h2>
+      <p class="hint top">Sign in to Google, YouTube, Anthropic, Claude, OpenAI, ChatGPT or GitHub once and stay signed in in every browser tab. Your own servers' pages still keep their cookies apart, project by project.</p>
+      <div class="act">
+        <div class="act-row">
+          <span class="act-label"><b>Sign out everywhere</b><span>Signs you out of those sites in every tab and project.</span></span>
+          <span class="act-clear">
+            {#if signingOut === "ask"}
+              <span class="hint-inline">Sign out of them everywhere?</span>
+              <button class="act-btn" onclick={() => (signingOut = "")}>Cancel</button>
+              <button class="act-btn danger" onclick={signOut}>Sign Out</button>
+            {:else if signingOut === "done"}
+              <span class="hint-inline">Signed out</span>
+            {:else}
+              <button class="act-btn danger" onclick={() => (signingOut = "ask")}>Sign Out…</button>
             {/if}
           </span>
         </div>
