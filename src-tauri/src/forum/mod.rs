@@ -12,6 +12,7 @@ use crate::{blocking, err, Res};
 
 pub mod checks;
 pub mod gitops;
+pub mod local;
 pub mod store;
 
 /// Shared: a check's thread keeps it to record how the check ended.

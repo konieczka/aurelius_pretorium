@@ -6,6 +6,8 @@
   import { PALETTES, setMode, setPalette, theme, type Mode, type Palette } from "./theme.svelte";
   import { paletteName } from "./palette";
   import { effectivePaletteOf, paletteOf, setWorkspacePalette, ws } from "./workspaces.svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  import { app } from "./state.svelte";
 
   const modes: { id: Mode; label: string; icon: typeof Sun }[] = [
     { id: "light", label: "Light", icon: Sun },
@@ -20,6 +22,46 @@
     clearing = "done";
     setTimeout(() => (clearing = ""), 2000);
   }
+
+  // ---- Agents & CLI: `pretorium doctor`'s checks, with its fixes ----
+  type DoctorCheck = { id: string; group: string; status: "ok" | "info" | "warn" | "fail"; message: string; hint: string | null; fixable: boolean };
+  let checks = $state<DoctorCheck[] | null>(null);
+  let checkError = $state("");
+  let fixing = $state("");
+  let asking = $state(""); // the check whose fix waits for a yes
+  let fixNote = $state("");
+  // Installing the skill, editing the shell profile and replacing an edited skill change files outside the app: asked first
+  const ASK: Record<string, string> = {
+    "skill.installed": "Install the pretorium skill for every agent on this Mac?",
+    "cli.path": "Add ~/.local/bin to PATH in your shell profile?",
+    "skill.modified": "Replace your edited copy with the one this version ships?",
+  };
+  async function runDoctor() {
+    try {
+      checks = await invoke<DoctorCheck[]>("pretorium_doctor", { repo: app.workspace || null });
+      checkError = "";
+    } catch (e) {
+      checkError = String(e);
+    }
+  }
+  async function fixCheck(id: string) {
+    asking = "";
+    fixing = id;
+    try {
+      const done = await invoke<{ id: string; ok: boolean; message: string }[]>("pretorium_fix", { ids: [id], force: id === "skill.modified", repo: app.workspace || null });
+      fixNote = done.map((d) => (d.ok ? d.message : `Couldn't fix it: ${d.message}`)).join(" · ");
+    } catch (e) {
+      fixNote = String(e);
+    } finally {
+      fixing = "";
+      await runDoctor();
+    }
+  }
+  const fixable = (c: DoctorCheck) => (c.fixable && (c.status === "warn" || c.status === "fail")) || c.id === "skill.modified";
+  $effect(() => {
+    void app.workspace;
+    runDoctor();
+  });
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape" && !e.defaultPrevented && inDrawer() && !(e.target as Element).closest?.("input, textarea")) closeSettings();
@@ -135,6 +177,38 @@
         </div>
       </div>
     </section>
+    <section>
+      <h2>Agents &amp; CLI</h2>
+      <p class="hint top">The <code>pretorium</code> command and the skill that teaches agents to use it. The same checks as <code>pretorium doctor</code> in a terminal.</p>
+      <div class="act">
+        {#if checkError}
+          <div class="act-row"><span class="act-label"><span>{checkError}</span></span></div>
+        {:else if !checks}
+          <div class="act-row"><span class="act-label"><span>Checking…</span></span></div>
+        {:else}
+          {#each checks as c, i (c.id + i)}
+            <div class="act-row">
+              <span class="act-label doc">
+                <b><span class="mark {c.status}" aria-label={c.status}>{c.status === "ok" ? "✓" : c.status === "info" ? "·" : c.status === "warn" ? "!" : "✕"}</span>{c.message}</b>
+                {#if c.hint && !fixable(c)}<span>Run <code>{c.hint}</code></span>{/if}
+              </span>
+              {#if fixable(c)}
+                <span class="act-clear">
+                  {#if asking === c.id}
+                    <span class="hint-inline">{ASK[c.id]}</span>
+                    <button class="act-btn" onclick={() => (asking = "")}>Cancel</button>
+                    <button class="act-btn" onclick={() => fixCheck(c.id)}>{c.id === "skill.modified" ? "Replace" : "Go ahead"}</button>
+                  {:else}
+                    <button class="act-btn" disabled={!!fixing} onclick={() => (ASK[c.id] ? (asking = c.id) : fixCheck(c.id))}>{fixing === c.id ? "Fixing…" : c.id === "skill.installed" ? "Set up…" : c.id === "skill.modified" ? "Replace…" : "Fix"}</button>
+                  {/if}
+                </span>
+              {/if}
+            </div>
+          {/each}
+        {/if}
+      </div>
+      <p class="hint">{fixNote || "Pretorium's terminals always have the command. An app update also updates the skill wherever you installed it and didn't edit it."}</p>
+    </section>
   </div>
 </div>
 
@@ -235,6 +309,39 @@
     color: var(--foreground);
     font-size: 12px;
     cursor: pointer;
+  }
+  .act-label.doc b {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    font-weight: 400;
+  }
+  .act-label code,
+  .hint code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+  .mark {
+    flex: none;
+    width: 12px;
+    text-align: center;
+    font-weight: 600;
+  }
+  .mark.ok {
+    color: var(--fi-green);
+  }
+  .mark.info {
+    color: var(--muted-foreground);
+  }
+  .mark.warn {
+    color: var(--fi-amber);
+  }
+  .mark.fail {
+    color: var(--destructive);
+  }
+  .act-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
   .act-btn:hover {
     background: var(--accent);
