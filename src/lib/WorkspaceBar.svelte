@@ -20,7 +20,7 @@
   import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
   import { zoomLevel } from "./zoom";
   import {
-    activate, closeWorkspace, deleteWorkspace, folderOf, openFolder, pickFolder, moveWorkspace, tearOut, nameOf, openHere, openInNewWindow, ownerWindow, paletteOf, renameWorkspace, setWorkspacePalette, tabsIn, ws,
+    activate, closeWorkspace, deleteWorkspace, folderOf, openFolder, pickFolder, moveWorkspace, tearOut, nameOf, openHere, openInNewWindow, windowsOf, paletteOf, renameWorkspace, setWorkspacePalette, tabsIn, ws,
   } from "./workspaces.svelte";
 
   let editing = $state(""); // workspace id being renamed
@@ -76,7 +76,7 @@
       ...ws.all
         .filter((m) => !ws.open.includes(m.id))
         .map((m) => {
-          const elsewhere = !!ownerWindow(m.id);
+          const elsewhere = windowsOf(m.id).length > 0;
           return { label: m.name, detail: elsewhere ? "Open in another window" : undefined, value: m.id, removable: !elsewhere && "Delete workspace" };
         }),
     ], deleteWorkspace);

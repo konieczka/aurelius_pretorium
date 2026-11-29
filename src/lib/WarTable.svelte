@@ -40,7 +40,7 @@
   import { agentProvider, shells } from "./agents.svelte";
   import { fleetRows, fmtSpan, STATUSES, type Row, type Status } from "./fleet";
   import { app, openBrowser, ownerOf, refreshRepo, refreshRepoIfStale } from "./state.svelte";
-  import { activate, folderOf, nameOf, ownerWindow, showTab, tabsIn, ws } from "./workspaces.svelte";
+  import { activate, folderOf, nameOf, showTab, tabsIn, windowsOf, ws } from "./workspaces.svelte";
   import { infra, refreshInfra, webContainerPort, webPort } from "./Infra.svelte";
   import { providerName, rangeStart } from "./usageStats";
   import { buildProjects, castraLayout, frontLayout, laneOrder, moveKey, tally, tokensByProject, union, F, type Project, type Rect, type Service, type WarView } from "./war";
@@ -313,7 +313,7 @@
       // window has that one
       const key = projects.find((p) => p.services.some((x) => x.id === id))?.key;
       const home = w ?? ws.all.find((m) => key && keyOf(folderOf(m.id)) === key)?.id;
-      if (home && !ownerWindow(home)) activate(home);
+      if (home && (ws.open.includes(home) || !windowsOf(home).length)) activate(home);
       openBrowser(`http://localhost:${port}`);
     } else if (s?.tab && w) showTab(w, s.tab);
   }
