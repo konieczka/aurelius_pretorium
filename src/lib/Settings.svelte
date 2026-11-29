@@ -23,10 +23,12 @@
   }
 
   let signingOut = $state<"" | "ask" | "done">("");
+  let signOutNote = $state("");
   async function signOut() {
-    await invoke("web_sign_out_shared").catch(() => {});
+    const ok = await invoke("web_sign_out_shared").then(() => true, (e) => ((signOutNote = `Couldn't sign out: ${e}`), false));
+    if (ok) signOutNote = "Signed out";
     signingOut = "done";
-    setTimeout(() => (signingOut = ""), 2000);
+    setTimeout(() => (signingOut = ""), ok ? 2000 : 6000);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -156,7 +158,7 @@
               <button class="act-btn" onclick={() => (signingOut = "")}>Cancel</button>
               <button class="act-btn danger" onclick={signOut}>Sign Out</button>
             {:else if signingOut === "done"}
-              <span class="hint-inline">Signed out</span>
+              <span class="hint-inline">{signOutNote}</span>
             {:else}
               <button class="act-btn danger" onclick={() => (signingOut = "ask")}>Sign Out…</button>
             {/if}

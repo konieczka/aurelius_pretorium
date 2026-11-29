@@ -651,24 +651,28 @@ mod shared {
     /// Remove the shared sites' cookies from the app's store and every project's, then `done`. Main thread.
     pub fn sign_out(done: impl Fn() + 'static) {
         let Some(mtm) = MainThreadMarker::new() else { return };
-        let done = Rc::new(done);
+        // One count per store being cleared, plus one held until the project stores are listed, so `done` runs once, after all
+        let pending = Rc::new(Cell::new(1usize));
+        let release = {
+            let pending = pending.clone();
+            Rc::new(move || {
+                pending.set(pending.get() - 1);
+                if pending.get() == 0 {
+                    done();
+                }
+            })
+        };
         let clear = {
-            let pending = Rc::new(Cell::new(0usize));
+            let release = release.clone();
             move |store: Retained<WKWebsiteDataStore>| {
                 pending.set(pending.get() + 1);
                 let types = NSSet::from_slice(&[unsafe { WKWebsiteDataTypeCookies }]);
-                let (pending, done, from) = (pending.clone(), done.clone(), store.clone());
+                let (release, from, kinds) = (release.clone(), store.clone(), types.clone());
                 let got = RcBlock::new(move |records: NonNull<NSArray<WKWebsiteDataRecord>>| {
                     let ours: Vec<_> = unsafe { records.as_ref() }.iter().filter(|r| is_shared(&unsafe { r.displayName() }.to_string())).collect();
-                    let (pending, done) = (pending.clone(), done.clone());
-                    let gone = RcBlock::new(move || {
-                        pending.set(pending.get() - 1);
-                        if pending.get() == 0 {
-                            done();
-                        }
-                    });
-                    let types = NSSet::from_slice(&[unsafe { WKWebsiteDataTypeCookies }]);
-                    unsafe { from.removeDataOfTypes_forDataRecords_completionHandler(&types, &NSArray::from_retained_slice(&ours), &gone) };
+                    let release = release.clone();
+                    let gone = RcBlock::new(move || release());
+                    unsafe { from.removeDataOfTypes_forDataRecords_completionHandler(&kinds, &NSArray::from_retained_slice(&ours), &gone) };
                 });
                 unsafe { store.fetchDataRecordsOfTypes_completionHandler(&types, &got) };
             }
@@ -680,8 +684,11 @@ mod shared {
                 for id in unsafe { ids.as_ref() }.iter() {
                     clear(unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm) });
                 }
+                release();
             });
             unsafe { WKWebsiteDataStore::fetchAllDataStoreIdentifiers(&ids, mtm) };
+        } else {
+            release();
         }
     }
 }
@@ -691,19 +698,28 @@ mod shared {
 pub async fn web_sign_out_shared(app: AppHandle) -> Res<()> {
     #[cfg(target_os = "macos")]
     {
+        // Answer once every store is cleared, so Settings says "Signed out" only when it's true
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tx = std::cell::Cell::new(Some(tx));
         let tabs = app.clone();
         app.run_on_main_thread(move || {
             shared::sign_out(move || {
                 for wv in tabs.webviews().into_values().filter(|w| w.label().starts_with(PREFIX)) {
                     let _ = wv.reload();
                 }
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(());
+                }
             })
         })
         .map_err(err)?;
+        rx.await.map_err(|_| "the cookie stores didn't answer".to_string())
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = app;
-    Ok(())
+    {
+        let _ = app;
+        Err("shared sign-ins work only on macOS".into())
+    }
 }
 
 #[cfg(test)]

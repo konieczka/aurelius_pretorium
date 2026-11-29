@@ -274,6 +274,9 @@
     }
   }
 
+  // Google's "This browser or app may not be secure" page: it won't sign in inside an embedded WebKit view
+  const refused = $derived(/^https:\/\/accounts\.google\.com\/(v3\/)?signin\/rejected/.test(tab.url));
+
   // The site's saved logins, when the page has a password field (the key shows them to pick from or forget)
   const saved = $derived(logins[id]?.origin === originOf(tab.url) ? logins[id].users : []);
   let showLogins = $state(false);
@@ -334,6 +337,12 @@
       <button class="primary" onclick={() => answer("save")}>{ask.update ? "Update" : "Save"}</button>
       {#if !ask.update}<button class="ghost" onclick={() => answer("never")}>Never for This Site</button>{/if}
       <button class="icon-btn" onclick={() => answer("dismiss")} title="Not now" aria-label="Not now"><X size={13} strokeWidth={1.5} /></button>
+    </div>
+  {:else if refused}
+    <div class="strip" role="alert">
+      <KeyRound size={13} strokeWidth={1.5} />
+      <span class="text">Google won't sign in inside the app. Finish in your browser; that sign-in stays in your browser.</span>
+      <button class="primary" onclick={() => invoke("open_url", { url: tab.url }).catch(() => {})}>Open in Your Browser</button>
     </div>
   {:else if showLogins}
     <div class="strip">
