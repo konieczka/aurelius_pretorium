@@ -62,7 +62,7 @@ fn locations(home: &Path, project: &Path) -> Vec<Loc> {
 }
 
 /// Where "all agents" puts a new skill, and where it links it so the rest see it too.
-fn shared(home: &Path, project: &Path, scope: Scope) -> Option<(PathBuf, Vec<PathBuf>)> {
+pub(crate) fn shared(home: &Path, project: &Path, scope: Scope) -> Option<(PathBuf, Vec<PathBuf>)> {
     match scope {
         // .agents: Codex, Antigravity, OpenCode, Muse; .claude: Claude, Grok.
         Scope::Project => Some((project.join(".agents/skills"), vec![project.join(".claude/skills")])),
@@ -361,7 +361,7 @@ fn create(home: &Path, project: &Path, scope: Scope, dir: Option<&Path>, name: &
 }
 
 /// A relative link to `skill` from the skills folder `dir`, under the skill's folder name.
-fn symlink_into(dir: &Path, skill: &Path) -> Res<()> {
+pub(crate) fn symlink_into(dir: &Path, skill: &Path) -> Res<()> {
     std::fs::create_dir_all(dir).map_err(err)?;
     #[cfg(unix)]
     std::os::unix::fs::symlink(relative(dir, skill), dir.join(skill.file_name().ok_or("no folder name")?)).map_err(err)?;

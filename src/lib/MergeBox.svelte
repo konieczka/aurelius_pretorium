@@ -53,7 +53,7 @@
   async function merge(squash: boolean) {
     if (live && !(await ask("An agent is still running on this branch. Merge what it has committed so far?"))) return;
     if (unsettled.length && !(await ask(`Not every check has passed on this commit (${unsettled.map((r) => `${r.name}: ${r.label.toLowerCase()}`).join(", ")}). Merge anyway?`))) return;
-    const message = await prompt(`Message for the ${squash ? "squashed commit" : "merge commit"}`, task ? `T-${task.num}: ${task.title}` : `Merge ${branch}`);
+    const message = await prompt(`Message for the ${squash ? "squashed commit" : "merge commit"}`, task ? `L-${task.num}: ${task.title}` : `Merge ${branch}`);
     if (!message) return;
     busy = true;
     try {

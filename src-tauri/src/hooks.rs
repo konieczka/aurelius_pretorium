@@ -38,6 +38,15 @@ pub fn install() {
     }
 }
 
+/// Whether our hook is in Claude Code's settings; None without Claude Code.
+pub fn installed() -> Option<bool> {
+    let dir = crate::workdir::claude_dir();
+    if !dir.is_dir() {
+        return None;
+    }
+    Some(read(&dir.join("settings.json")).is_ok_and(|t| t.contains(VAR)))
+}
+
 fn install_in(path: &Path) -> crate::Res<bool> {
     let text = read(path)?;
     let settings: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(&text).map_err(crate::err)? };

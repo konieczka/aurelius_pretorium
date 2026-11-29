@@ -2,7 +2,9 @@
 import type { Shell } from "./agents.svelte";
 import type { Worktree } from "./gitOps";
 
-export type ForumTab = "tasks" | "reviews" | "branches";
+export type ForumTab = "pulls" | "issues" | "branches";
+/** Which side the Forum shows: the GitHub remote, or the local repository. */
+export type ForumSource = "github" | "local";
 
 export type ForumProject = { key: string; name: string };
 
@@ -32,6 +34,9 @@ export type Task = {
   createdAt: number;
   updatedAt: number;
 };
+
+/** A local pull request, as `.pretorium/pulls` has it (gh's field names). */
+export type LocalPull = { number: number; title: string; state: "open" | "closed" | "merged"; headRefName?: string; baseRefName?: string; isDraft?: boolean; issue?: number; github?: number };
 
 /** An agent's stint at some work, as the backend's store has it. */
 export type Run = {
@@ -84,6 +89,14 @@ function liveStatus(shell: ShellNow | undefined): TaskStatusId {
 export function reviewStatus(live: Run | undefined, shell: ShellNow | undefined, conflicted: boolean) {
   const id = live ? liveStatus(shell) : conflicted ? "conflicts" : null;
   return id && { id, label: STATUS_LABELS[id] };
+}
+
+/** The agent working on `branch` now, if one is, and what it's doing; as a line: "claude · working". */
+export function agentOn(runs: Run[], branch: string, shellsNow: Record<string, ShellNow | undefined>) {
+  const live = runs.find((r) => r.branch === branch && !r.endedAt);
+  if (!live) return null;
+  const status = reviewStatus(live, shellsNow[live.shellId], false);
+  return { agent: live.agent, status, line: `${live.agent}${status ? ` · ${status.label}` : ""}` };
 }
 
 /** What to show for a task, worked out fresh each time: only its being open, done or dropped is stored. An agent idle at

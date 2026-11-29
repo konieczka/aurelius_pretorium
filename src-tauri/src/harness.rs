@@ -2,7 +2,8 @@
 //! browser (Playwright can't drive the macOS webview). `POST /invoke/<command>` with the command's arguments as JSON
 //! answers with its result, or a 500 with its error. Built only with the `e2e` feature.
 
-use crate::{db, forum::{self, store}, infra, Res};
+use crate::{db, forum::{self, local, store}, infra, Res};
+use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -148,32 +149,33 @@ async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
             }
             json(crate::git(s("cwd"), args).await)
         }
-        "task_list" => json(the_forum().db(|c| store::task_list(c, &s("repo")))),
-        "task_create" if in_fixtures(&s("repo")) => json(the_forum().db(|c| store::task_create(c, &s("repo"), &s("title"), &s("body"), forum::now_ms()))),
-        "task_update" => json(the_forum().db(|c| store::task_update(c, n("id"), &s("title"), &s("body"), forum::now_ms()))),
-        "task_set_state" => json(the_forum().db(|c| store::task_set_state(c, n("id"), &s("state"), forum::now_ms()))),
+        "pull_list" => json(Ok::<_, String>(local::list(Path::new(&s("repo")), local::Kind::Pull))),
+        "task_list" => json(Ok::<_, String>(local::task_list(Path::new(&s("repo"))))),
+        "task_create" if in_fixtures(&s("repo")) => json(local::task_create(Path::new(&s("repo")), &s("title"), &s("body"), forum::now_ms())),
+        "task_update" if in_fixtures(&s("repo")) => json(local::task_update(Path::new(&s("repo")), n("id"), &s("title"), &s("body"), forum::now_ms())),
+        "task_set_state" if in_fixtures(&s("repo")) => json(local::task_set_state(Path::new(&s("repo")), n("id"), &s("state"), forum::now_ms())),
         "run_list" => json(the_forum().db(|c| store::run_list(c, &s("repo")))),
         "run_start" => {
             let req: forum::StartRun = arg(&a, "req")?;
-            let repo = match req.task_id {
-                Some(id) => the_forum().db(|c| store::task_get(c, id))?.repo,
-                None => req.repo.clone(),
-            };
+            let repo = req.repo.clone();
             if !in_fixtures(&repo) {
                 return Err(format!("The e2e harness doesn't start runs in {repo}"));
             }
             json(the_forum().start_run(req, forum::now_ms()))
         }
-        "comment_list" => json(the_forum().db(|c| store::comment_list(c, &s("repo"), &s("branch")))),
+        "comment_list" => json(Ok::<_, String>(local::comment_list(Path::new(&s("repo")), &s("branch")))),
         "comment_add" => {
             let comment: forum::AddComment = arg(&a, "comment")?;
-            json(the_forum().db(|c| store::comment_add(c, &comment.new(), forum::now_ms())))
+            if !in_fixtures(&comment.repo) {
+                return Err(format!("The e2e harness doesn't write to {}", comment.repo));
+            }
+            json(local::comment_add(Path::new(&comment.repo), &comment.new(), forum::now_ms()))
         }
-        "comment_delete" => json(the_forum().db(|c| store::comment_delete(c, n("id")))),
-        "comment_resolve" => json(the_forum().db(|c| store::comment_resolve(c, n("id"), forum::now_ms()))),
-        "comment_mark_sent" => {
+        "comment_delete" if in_fixtures(&s("repo")) => json(local::comment_mark(Path::new(&s("repo")), &[n("id")], local::Mark::Delete, forum::now_ms())),
+        "comment_resolve" if in_fixtures(&s("repo")) => json(local::comment_mark(Path::new(&s("repo")), &[n("id")], local::Mark::Resolve, forum::now_ms())),
+        "comment_mark_sent" if in_fixtures(&s("repo")) => {
             let ids: Vec<i64> = arg(&a, "ids")?;
-            json(the_forum().db(|c| store::comment_mark_sent(c, &ids, forum::now_ms())))
+            json(local::comment_mark(Path::new(&s("repo")), &ids, local::Mark::Sent, forum::now_ms()))
         }
         "check_run" if in_fixtures(&s("repo")) => json(the_forum().run_check(&s("repo"), &s("branch"), &s("name"), || {})),
         "check_cancel" => {

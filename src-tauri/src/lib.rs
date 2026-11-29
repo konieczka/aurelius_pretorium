@@ -10,6 +10,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
 mod activity;
 mod agent_config;
 mod claude_theme;
+pub mod cli;
 mod db;
 mod forum;
 #[cfg(feature = "e2e")]
@@ -78,7 +79,7 @@ fn err(e: impl std::fmt::Display) -> String {
 
 /// Whitelisted env for child processes: the app's own env (e.g. npm_*/bun vars from
 /// `bun run tauri dev`) must not leak into user shells or git hooks.
-fn clean_env() -> Vec<(String, String)> {
+pub(crate) fn clean_env() -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"]
         .iter()
         .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
@@ -88,29 +89,24 @@ fn clean_env() -> Vec<(String, String)> {
     env
 }
 
+/// Where `pretorium` is linked for Pretorium's terminals (see cli::install::on_launch).
+static CLI_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+static LOGIN_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// PATH from the user's login shell (Finder-launched apps lack Homebrew, nvm, ...), resolved once.
 pub(crate) fn login_path() -> &'static str {
-    static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let mut cmd = std::process::Command::new(shell);
-        cmd.args(["-ilc", r#"printf "__FC__%s__FC__" "$PATH""#])
-            .env_clear()
-            .envs(clean_env())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        // An rc file that hangs (waits on input, a slow network mount) mustn't hold up every git call forever.
-        usage::output_within(cmd, std::time::Duration::from_secs(5))
-            .and_then(|o| String::from_utf8_lossy(&o.stdout).split("__FC__").nth(1).map(String::from))
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".into())
-    })
+    LOGIN_PATH.get_or_init(|| cli::install::shell_path().unwrap_or_else(|| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".into()))
+}
+
+/// The CLI runs in the user's own terminal: its PATH is the one to use.
+pub(crate) fn set_login_path(path: String) {
+    let _ = LOGIN_PATH.set(path);
 }
 
 /// Run blocking work (file system, child processes) on the blocking pool: sync commands run on the main thread,
 /// where a big file or a slow disk would freeze every window.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
 }
 
@@ -189,7 +185,9 @@ fn pty_open(
     for (k, v) in clean_env() {
         cmd.env(k, v);
     }
-    cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    // The app's own bin folder (holding `pretorium`) rides along: path_helper and most rc files keep entries they don't know
+    let bin = CLI_BIN.get().map(|b| format!(":{}", b.display())).unwrap_or_default();
+    cmd.env("PATH", format!("/usr/bin:/bin:/usr/sbin:/sbin{bin}"));
     cmd.arg("-l");
     cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
@@ -1457,6 +1455,18 @@ pub fn run() {
             app.manage(forum::init(app.handle()));
             if let Ok(dir) = app.path().app_data_dir() {
                 app.state::<Ptys>().resumes.open(dir.join("agent-sessions.json"));
+                if let Some(bin) = cli::install::on_launch(&dir) {
+                    let _ = CLI_BIN.set(bin);
+                }
+                // An update may ship a newer skill: installed, unedited copies follow it (agreed at `init`)
+                std::thread::spawn(|| match cli::skill::refresh(&cli::install::home()) {
+                    Ok(done) if !done.is_empty() => {
+                        cli::skill::UPDATED.store(done.len(), std::sync::atomic::Ordering::Relaxed);
+                        eprintln!("cli: updated the pretorium skill in {} folder(s)", done.len())
+                    }
+                    Err(e) => eprintln!("cli: {e}"),
+                    _ => {}
+                });
             }
             Ok(())
         })
@@ -1465,11 +1475,12 @@ pub fn run() {
         .manage(Awake::default())
         .manage(activity::Activity::default())
         .manage(db::Dbs::default())
+        .manage(forum::github::Gh::default())
         .invoke_handler(tauri::generate_handler![
-            follow_cursor, mouse_down, pty_open, pty_write, pty_answer, pty_resize, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, activity::activity_record, activity::activity_ping, activity::activity_focus, activity::activity_stats, activity::activity_clear, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
+            follow_cursor, mouse_down, pty_open, pty_write, pty_answer, pty_resize, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, activity::activity_record, activity::activity_ping, activity::activity_focus, activity::activity_stats, activity::activity_clear, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, cli::doctor::pretorium_doctor, cli::doctor::pretorium_fix, cli::doctor::pretorium_skill_updated, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
             web::web_show, web::web_hide, web::web_close, web::web_hide_all, web::web_navigate, web::web_go, web::web_reload, web::web_stop, web::web_focus, web::web_focused, web::web_sign_out_shared,
             logins::web_login_answer, logins::web_login_fill, logins::web_login_forget,
-            forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set
+            forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set, forum::pull_list, forum::forum_stamp, forum::github::gh_forum, forum::github::gh
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
