@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { inDrawer } from "./drawerView.svelte";
   import { Check, Monitor, Moon, Sun, X } from "@lucide/svelte";
   import { activity, clearActivity, setKeepDays, setRecording } from "./activityView.svelte";
@@ -6,6 +7,7 @@
   import { PALETTES, setMode, setPalette, theme, type Mode, type Palette } from "./theme.svelte";
   import { paletteName } from "./palette";
   import { effectivePaletteOf, paletteOf, setWorkspacePalette, ws } from "./workspaces.svelte";
+  import { app } from "./state.svelte";
 
   const modes: { id: Mode; label: string; icon: typeof Sun }[] = [
     { id: "light", label: "Light", icon: Sun },
@@ -19,6 +21,54 @@
     await clearActivity().catch(() => {});
     clearing = "done";
     setTimeout(() => (clearing = ""), 2000);
+  }
+
+  // ---- Agents & CLI: `pretorium doctor`'s checks, with its fixes ----
+  type DoctorCheck = { id: string; group: string; status: "ok" | "info" | "warn" | "fail"; message: string; fix: string | null; fixable: boolean };
+  let checks = $state<DoctorCheck[] | null>(null);
+  let checkError = $state("");
+  let fixing = $state("");
+  let asking = $state(""); // the check whose fix waits for a yes
+  let fixNote = $state("");
+  // Installing the skill, editing the shell profile and replacing an edited skill change files outside the app: asked first
+  const ASK: Record<string, string> = {
+    "skill.installed": "Install the pretorium skill for every agent on this Mac?",
+    "cli.path": "Add ~/.local/bin to PATH in your shell profile?",
+    "skill.modified": "Replace your edited copy with the one this version ships?",
+  };
+  async function runDoctor() {
+    try {
+      checks = await invoke<DoctorCheck[]>("pretorium_doctor", { repo: app.workspace || null });
+      checkError = "";
+    } catch (e) {
+      checkError = String(e);
+    }
+  }
+  async function fixCheck(id: string) {
+    asking = "";
+    fixing = id;
+    try {
+      const done = await invoke<{ id: string; ok: boolean; message: string }[]>("pretorium_fix", { ids: [id], force: id === "skill.modified", repo: app.workspace || null });
+      fixNote = done.map((d) => (d.ok ? d.message : `Couldn't fix it: ${d.message}`)).join(" · ");
+    } catch (e) {
+      fixNote = String(e);
+    } finally {
+      fixing = "";
+      await runDoctor();
+    }
+  }
+  const fixable = (c: DoctorCheck) => (c.fixable && (c.status === "warn" || c.status === "fail")) || c.id === "skill.modified";
+  $effect(() => {
+    void app.workspace;
+    runDoctor();
+  });
+  let signingOut = $state<"" | "ask" | "done">("");
+  let signOutNote = $state("");
+  async function signOut() {
+    const ok = await invoke("web_sign_out_shared").then(() => true, (e) => ((signOutNote = `Couldn't sign out: ${e}`), false));
+    if (ok) signOutNote = "Signed out";
+    signingOut = "done";
+    setTimeout(() => (signingOut = ""), ok ? 2000 : 6000);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -135,6 +185,59 @@
         </div>
       </div>
     </section>
+    <section>
+      <h2>Agents &amp; CLI</h2>
+      <p class="hint top">The <code>pretorium</code> command and the skill that teaches agents to use it. The same checks as <code>pretorium doctor</code> in a terminal.</p>
+      <div class="act">
+        {#if checkError}
+          <div class="act-row"><span class="act-label"><span>{checkError}</span></span></div>
+        {:else if !checks}
+          <div class="act-row"><span class="act-label"><span>Checking…</span></span></div>
+        {:else}
+          {#each checks as c, i (c.id + i)}
+            <div class="act-row">
+              <span class="act-label doc">
+                <b><span class="mark {c.status}" aria-label={c.status}>{c.status === "ok" ? "✓" : c.status === "info" ? "·" : c.status === "warn" ? "!" : "✕"}</span>{c.message}</b>
+                {#if c.fix && !fixable(c)}<span>Run <code>{c.fix}</code></span>{/if}
+              </span>
+              {#if fixable(c)}
+                <span class="act-clear">
+                  {#if asking === c.id}
+                    <span class="hint-inline">{ASK[c.id]}</span>
+                    <button class="act-btn" onclick={() => (asking = "")}>Cancel</button>
+                    <button class="act-btn" onclick={() => fixCheck(c.id)}>{c.id === "skill.modified" ? "Replace" : "Go ahead"}</button>
+                  {:else}
+                    <button class="act-btn" disabled={!!fixing} onclick={() => (ASK[c.id] ? (asking = c.id) : fixCheck(c.id))}>{fixing === c.id ? "Fixing…" : c.id === "skill.installed" ? "Set up…" : c.id === "skill.modified" ? "Replace…" : "Fix"}</button>
+                  {/if}
+                </span>
+              {/if}
+            </div>
+          {/each}
+        {/if}
+      </div>
+      <p class="hint">{fixNote || "Pretorium's terminals always have the command. An app update also updates the skill wherever you installed it and didn't edit it."}</p>
+    </section>
+
+    <section>
+      <h2>Browser</h2>
+      <p class="hint top">Sign in to Google, YouTube, Anthropic, Claude, OpenAI, ChatGPT or GitHub once and stay signed in in every browser tab. Your own servers' pages still keep their cookies apart, project by project.</p>
+      <div class="act">
+        <div class="act-row">
+          <span class="act-label"><b>Sign out everywhere</b><span>Signs you out of those sites in every tab and project.</span></span>
+          <span class="act-clear">
+            {#if signingOut === "ask"}
+              <span class="hint-inline">Sign out of them everywhere?</span>
+              <button class="act-btn" onclick={() => (signingOut = "")}>Cancel</button>
+              <button class="act-btn danger" onclick={signOut}>Sign Out</button>
+            {:else if signingOut === "done"}
+              <span class="hint-inline">{signOutNote}</span>
+            {:else}
+              <button class="act-btn danger" onclick={() => (signingOut = "ask")}>Sign Out…</button>
+            {/if}
+          </span>
+        </div>
+      </div>
+    </section>
   </div>
 </div>
 
@@ -235,6 +338,39 @@
     color: var(--foreground);
     font-size: 12px;
     cursor: pointer;
+  }
+  .act-label.doc b {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    font-weight: 400;
+  }
+  .act-label code,
+  .hint code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+  .mark {
+    flex: none;
+    width: 12px;
+    text-align: center;
+    font-weight: 600;
+  }
+  .mark.ok {
+    color: var(--fi-green);
+  }
+  .mark.info {
+    color: var(--muted-foreground);
+  }
+  .mark.warn {
+    color: var(--fi-amber);
+  }
+  .mark.fail {
+    color: var(--destructive);
+  }
+  .act-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
   .act-btn:hover {
     background: var(--accent);

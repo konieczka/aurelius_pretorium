@@ -31,7 +31,7 @@
   }
 
   async function setState(t: Task, state: Task["state"]) {
-    await invoke("task_set_state", { id: t.id, state }).catch(fail);
+    await invoke("task_set_state", { repo: data.repo, id: t.id, state }).catch(fail);
     onchange();
   }
 
@@ -76,21 +76,21 @@
       <li class:closed={t.state !== "open"} data-task={t.title}>
         <span class="status {status.id}" data-status={status.id}>{status.label}</span>
         <span class="main">
-          <b><span class="num">T-{t.num}</span> {t.title}</b>
+          <b><span class="num">L-{t.num}</span> {t.title}</b>
           {#if t.branch}<span class="meta"><GitBranch size={12} strokeWidth={1.5} />{t.branch}</span>{/if}
         </span>
         <span class="row-acts">
           {#if live}
-            <button type="button" class="btn" onclick={() => openRunDock(live, t.title)} aria-label="Open T-{t.num}'s terminal"><SquareTerminal size={13} strokeWidth={1.5} />Terminal</button>
+            <button type="button" class="btn" onclick={() => openRunDock(live, t.title)} aria-label="Open L-{t.num}'s terminal"><SquareTerminal size={13} strokeWidth={1.5} />Terminal</button>
           {:else if t.state === "open"}
-            <button type="button" class="btn" onclick={() => runTask(t, data.main, onchange)} aria-label="Run T-{t.num}"><Play size={13} strokeWidth={1.5} />{run ? "Run again" : "Run"}</button>
+            <button type="button" class="btn" onclick={() => runTask(t, data.main, onchange)} aria-label="Run L-{t.num}"><Play size={13} strokeWidth={1.5} />{run ? "Run again" : "Run"}</button>
           {/if}
-          {#if t.mergedSha && t.branch}<button type="button" class="btn" onclick={() => openReview(t.branch!)} aria-label="Clean up T-{t.num}">Clean up</button>{/if}
-          {#if reviewable(t)}<button type="button" class="btn" onclick={() => openReview(t.branch!)} aria-label="Review T-{t.num}">Review</button>{/if}
+          {#if t.mergedSha && t.branch}<button type="button" class="btn" onclick={() => openReview(t.branch!)} aria-label="Clean up L-{t.num}">Clean up</button>{/if}
+          {#if reviewable(t)}<button type="button" class="btn" onclick={() => openReview(t.branch!)} aria-label="Review L-{t.num}">Review</button>{/if}
           {#if t.state === "open" && !live}
-            <button type="button" class="icon-btn" onclick={() => setState(t, "dropped")} title="Drop this task: its branch and worktree stay" aria-label="Drop T-{t.num}"><X size={14} strokeWidth={1.5} /></button>
+            <button type="button" class="icon-btn" onclick={() => setState(t, "dropped")} title="Drop this task: its branch and worktree stay" aria-label="Drop L-{t.num}"><X size={14} strokeWidth={1.5} /></button>
           {:else if t.state === "dropped"}
-            <button type="button" class="icon-btn" onclick={() => setState(t, "open")} title="Bring this task back" aria-label="Reopen T-{t.num}"><Undo2 size={14} strokeWidth={1.5} /></button>
+            <button type="button" class="icon-btn" onclick={() => setState(t, "open")} title="Bring this task back" aria-label="Reopen L-{t.num}"><Undo2 size={14} strokeWidth={1.5} /></button>
           {/if}
         </span>
       </li>

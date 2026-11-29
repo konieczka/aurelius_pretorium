@@ -77,11 +77,11 @@
     await loadComments();
   }
   async function resolve(c: Comment) {
-    await invoke("comment_resolve", { id: c.id }).catch(fail);
+    await invoke("comment_resolve", { repo: at, id: c.id }).catch(fail);
     await loadComments();
   }
   async function remove(c: Comment) {
-    await invoke("comment_delete", { id: c.id }).catch(fail);
+    await invoke("comment_delete", { repo: at, id: c.id }).catch(fail);
     await loadComments();
   }
   async function commentOnFile() {
@@ -162,7 +162,7 @@
     <div class="conversation">
       {#if task}
         <section class="description">
-          <b>T-{task.num} {task.title}</b>
+          <b>L-{task.num} {task.title}</b>
           {#if task.body.trim()}<p>{task.body}</p>{/if}
         </section>
       {/if}

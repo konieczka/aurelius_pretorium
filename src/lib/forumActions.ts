@@ -63,6 +63,6 @@ export async function tellAgent(o: Tell) {
 /** Tell the agent on this branch what the review found. The comments then count as sent. */
 export async function sendFeedback(o: Omit<Tell, "text"> & { comments: Comment[] }) {
   if (!(await tellAgent({ ...o, text: feedbackText(o.comments) }))) return;
-  await invoke("comment_mark_sent", { ids: o.comments.map((c) => c.id) }).catch(fail);
+  await invoke("comment_mark_sent", { repo: o.repo, ids: o.comments.map((c) => c.id) }).catch(fail);
   o.onchange();
 }

@@ -8,6 +8,7 @@
   import BoardsOverview, { toggleOverview } from "$lib/BoardsOverview.svelte";
   import Toast from "$lib/Toast.svelte";
   import Notices from "$lib/Notices.svelte";
+  import SkillNotice from "$lib/SkillNotice.svelte";
   import RecordNotice from "$lib/RecordNotice.svelte";
   import { trackActivity } from "$lib/activityView.svelte";
   import FileTree, { treeDragOver, treeDrop, treeMenu } from "$lib/FileTree.svelte";
@@ -292,6 +293,7 @@
   <BoardsOverview />
   <Toast />
   <Notices />
+  <SkillNotice />
   <RecordNotice />
 {:else}
   <div class="welcome">

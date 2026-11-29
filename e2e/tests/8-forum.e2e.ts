@@ -71,7 +71,7 @@ test("nothing reads git while the Forum is closed", async ({ app, browser, scree
   expect(await looks()).toBe(before);
 });
 
-const tasksTab = (browser: Browser) => browser.locator(".tabs [role=tab]").filter({ hasText: "Tasks" });
+const tasksTab = (browser: Browser) => browser.locator(".tabs [role=tab]").filter({ hasText: "Issues" });
 const inRow = (browser: Browser, title: string, more: string) => browser.locator(`.forum li[data-task="${title}"] ${more}`.trim());
 const typed = (browser: Browser) =>
   browser.evaluate(() =>
@@ -132,7 +132,7 @@ test("a task starts as a draft, and running it opens its agent in a worktree of 
   await screen.getByRole("button", "Close the side terminal").tap();
 
   // It's a review now, under its task's title, saying what its agent is doing
-  await browser.locator(".tabs [role=tab]").filter({ hasText: "Reviews" }).tap();
+  await browser.locator(".tabs [role=tab]").filter({ hasText: "Pull requests" }).tap();
   await expect(browser.locator(".forum ul")).toContainText("Add billing");
   await expect(browser.locator(".forum li").filter({ hasText: "Add billing" })).toContainText("Your turn");
 });
