@@ -35,7 +35,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="usage slab">
+<div class="usage">
   <div class="page">
     <header>
       <div>
@@ -176,10 +176,9 @@
 </div>
 
 <style>
-  /* Plane 2: a slab, like the panes it stands in for */
+  /* Fills the right drawer, which is the slab */
   .usage {
-    grid-column: 2;
-    grid-row: 2;
+    height: 100%;
     min-width: 0;
     overflow: auto;
     /* Room for the scrollbar on both sides, so the column stays centred (and as wide) whether or not it scrolls */

@@ -69,6 +69,8 @@ test("the War Table stands in for the panes, from the top bar, until it's closed
   await screen.getByRole("button", "War Table").tap();
   await screen.getByRole("button", "Usage").tap(); // the views take turns
   await expect(browser.locator(".war")).toBeHidden();
+  await expect(browser.locator(".drawer")).toBeVisible(); // Usage opens in the drawer, beside the panes
+  await expect(browser.locator("main")).toBeVisible();
 });
 
 test("projects keep their places when agents start working or need you", async ({ app, browser, screen }) => {

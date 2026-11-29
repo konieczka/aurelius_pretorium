@@ -121,7 +121,7 @@
 
 <svelte:window onkeydown={onKey} onfocus={reload} />
 
-<div class="skills slab">
+<div class="skills">
   <div class="page">
     <header>
       <div>
@@ -308,10 +308,9 @@
 
 <style>
   /* Header fixed; the list and the selected skill scroll on their own */
-  /* Plane 2: a slab, like the panes it stands in for */
+  /* Fills the right drawer, which is the slab */
   .skills {
-    grid-column: 2;
-    grid-row: 2;
+    height: 100%;
     min-width: 0;
     min-height: 0;
     overflow: hidden;

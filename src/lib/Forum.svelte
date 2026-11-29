@@ -150,7 +150,7 @@
 <style>
   /* Plane 2: a slab, like the panes it stands in for */
   .forum-shell {
-    grid-column: 2;
+    grid-column: 3;
     grid-row: 2;
     display: flex;
     gap: var(--gap);

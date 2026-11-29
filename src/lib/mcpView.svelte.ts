@@ -8,7 +8,7 @@ import { closeSettings } from "./settingsView.svelte";
 import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 
-// The MCP view stands in for this window's panes while open, like Skills, Usage and Agents (they take turns). Per window, not saved.
+// The MCP view opens in the right drawer, beside the panes, taking turns with the other drawer views. Per window, not saved.
 export const mcp = $state({
   open: false,
   scan: null as Scan | null,

@@ -264,7 +264,7 @@
   <button type="button" class="link-btn add-row" onclick={() => set([...list, { key: "", value: "", keep: false }])}>Add</button>
 {/snippet}
 
-<div class="mcp slab">
+<div class="mcp">
   <div class="page">
     <header>
       <div>
@@ -960,10 +960,9 @@
     padding: 0 10px;
     font-size: 12px;
   }
-  /* Plane 2: a slab, like the panes it stands in for */
+  /* Fills the right drawer, which is the slab */
   .mcp {
-    grid-column: 2;
-    grid-row: 2;
+    height: 100%;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
