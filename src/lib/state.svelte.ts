@@ -60,6 +60,7 @@ export const app = $state({
   conflicts: {} as Record<string, number>, // tab id -> conflict blocks in the editor
   gitVersion: 0, // bumped on save / git ops: diff views refetch
   treeFocused: false, // last interaction was in the sidebar: ⌘Z / ⌘⌫ go to the tree, not the editor/terminal
+  hints: {} as Record<string, L.Dir>, // ⇧⌘ held: pane id -> the arrow that focuses it
 });
 
 /** The checkout Source Control is on (the focused pane's repo), where new terminals start. */
@@ -246,8 +247,52 @@ function add(t: L.Tab, after = app.focused, spot?: L.Spot) {
 /** A terminal after the focused pane (or at `spot`): in `cwd`, else where Source Control is (the focused pane's repo). */
 export const newTerminal = (cwd = scopeDir(), spot?: L.Spot) => add({ id: L.uid(), kind: "term", cwd }, undefined, spot);
 
-/** Untitled editor (path ""); ⌘S asks where to save it. */
-export const newNote = (spot?: L.Spot) => add({ id: L.uid(), kind: "file", path: "" }, undefined, spot);
+// Notes and canvases live in the project's .pretorium folder (its main checkout's, so removing a worktree keeps them),
+// made on first use. Git is left alone: whoever doesn't want them committed puts .pretorium/ in .gitignore.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const stamp = (d = new Date()) => `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getHours()).padStart(2, "0")}.${String(d.getMinutes()).padStart(2, "0")}`;
+
+/** The focused pane's project, else the workspace folder. */
+function herePlace() {
+  const t = activeTab();
+  return (t && app.repos[repoKey(t)]?.root) || app.workspace;
+}
+
+/** A new, empty file "<Kind> 29 Nov 14.32.<ext>" in `place`'s .pretorium/<sub>: its path. */
+async function pretoriumFile(place: string, sub: "notes" | "canvases", kind: string, ext: string) {
+  if (!app.repos[place]) await refreshRepo(place);
+  const r = app.repos[place];
+  const dir = `${r?.main || r?.root || place}/.pretorium`;
+  for (const d of [dir, `${dir}/${sub}`]) await invoke("create_dir", { path: d }).catch(() => {}); // there already
+  const name = `${kind} ${stamp()}`;
+  for (let n = 1; n < 50; n++) {
+    const path = `${dir}/${sub}/${name}${n > 1 ? ` ${n}` : ""}.${ext}`;
+    try {
+      await invoke("create_file", { path });
+      app.treeVersion++;
+      return path;
+    } catch {} // taken (or unwritable: the last try's error is shown)
+  }
+  throw new Error(`Couldn't make a ${kind.toLowerCase()} in ${dir}/${sub}`);
+}
+
+/** A Markdown note in the project's .pretorium/notes, after the focused pane (or at `spot`), saved as it's typed. */
+export async function newNote(spot?: L.Spot, place = herePlace()) {
+  try {
+    add({ id: L.uid(), kind: "file", path: await pretoriumFile(place, "notes", "Note", "md") }, undefined, spot);
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/** An Excalidraw canvas in the project's .pretorium/canvases (an empty file opens as a blank drawing). */
+export async function newCanvas(spot?: L.Spot, place = herePlace()) {
+  try {
+    add({ id: L.uid(), kind: "file", path: await pretoriumFile(place, "canvases", "Canvas", "excalidraw"), preview: true }, undefined, spot);
+  } catch (e) {
+    fail(e);
+  }
+}
 
 /** Browser pane after the focused one, or after `after`. No `url`: its address bar waits for one.
  * One opened from another (a link to a new window) shares its project: a sign-in popup must see its cookies. */
@@ -324,6 +369,78 @@ export function openDiff(path: string, staged: boolean, orig?: string, ref?: str
   const existing = app.board.items.find((t) => t.kind === "diff" && t.path === path && t.staged === staged && t.ref === ref && t.base === base && t.root === root);
   if (existing) return activate(existing.id);
   view({ id: L.uid(), kind: "diff", path, staged, orig, ref, base, root });
+}
+
+// Panes focused lately, latest first: ⇧⌘ + arrow goes back to where it came from (layout.ts `neighbor`).
+const recentFocus: string[] = [];
+export function noteFocus(id: string) {
+  if (!id || recentFocus[0] === id) return;
+  const i = recentFocus.indexOf(id);
+  if (i >= 0) recentFocus.splice(i, 1);
+  recentFocus.unshift(id);
+  recentFocus.length = Math.min(recentFocus.length, 20);
+}
+
+const paneEl = (id: string) => document.querySelector<HTMLElement>(`[data-pane="${CSS.escape(id)}"]`);
+const paneRects = (): L.Rect[] =>
+  onScreen().flatMap((t) => {
+    const r = paneEl(t.id)?.getBoundingClientRect();
+    return r && r.width ? [{ id: t.id, x: r.left, y: r.top, w: r.width, h: r.height }] : [];
+  });
+const ARROWS: Record<L.Dir, string> = { up: "↑", down: "↓", left: "←", right: "→" };
+export const arrowOf = (d: L.Dir) => ARROWS[d];
+const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** Put the keyboard in pane `id`'s content: the terminal, the editor, the drawing (or nothing, so keys stop going to
+ * the pane it came from). */
+function focusContent(id: string) {
+  const el = paneEl(id)?.querySelector<HTMLElement>(".body textarea, .body [contenteditable='true'], .body input, .body [tabindex]:not([tabindex='-1'])");
+  if (el) el.focus();
+  else (document.activeElement as HTMLElement | null)?.blur();
+}
+
+/** ⇧⌘ + arrow: focus the pane that way on screen. In Focus (one pane shown) ← and → step through the others. */
+export function moveFocus(dir: L.Dir) {
+  const from = app.focused;
+  let to: string | undefined;
+  if (app.board.preset === "focus") {
+    const all = app.board.items.filter((t) => !app.board.hidden.includes(t.id));
+    const i = all.findIndex((t) => t.id === from);
+    to = dir === "left" ? all[i - 1]?.id : dir === "right" ? all[i + 1]?.id : undefined;
+  } else to = L.neighbor(paneRects(), from, dir, recentFocus);
+  const el = paneEl(from);
+  if (!to) {
+    // Nothing that way: the pane nudges toward it and stays.
+    const [x, y] = { up: [0, -5], down: [0, 5], left: [-5, 0], right: [5, 0] }[dir];
+    if (!still()) el?.animate([{ transform: "none" }, { transform: `translate(${x}px, ${y}px)` }, { transform: "none" }], { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+    return;
+  }
+  const a = el?.getBoundingClientRect();
+  activate(to);
+  setTimeout(() => {
+    focusContent(to);
+    const b = paneEl(to)?.getBoundingClientRect();
+    if (!a || !b || still() || app.board.preset === "focus") return;
+    // The ring glides from the old pane to the new one, so the eye follows it.
+    const ghost = document.body.appendChild(document.createElement("div"));
+    ghost.className = "focus-ghost";
+    Object.assign(ghost.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
+    const at = (r: DOMRect) => `translate(${r.left - b.left}px, ${r.top - b.top}px) scale(${r.width / b.width}, ${r.height / b.height})`;
+    ghost.animate([{ transform: at(a), opacity: 1 }, { transform: "none", opacity: 1 }, { opacity: 0 }], { duration: 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }).finished.finally(() => ghost.remove());
+  });
+}
+
+/** ⇧⌘ held: which arrow reaches each pane next to the focused one (shown on them), or {} to hide. */
+export function showHints(on: boolean) {
+  const hints: Record<string, L.Dir> = {};
+  if (on && app.board.preset !== "focus") {
+    const rects = paneRects();
+    for (const d of ["up", "down", "left", "right"] as L.Dir[]) {
+      const id = L.neighbor(rects, app.focused, d, recentFocus);
+      if (id && !hints[id]) hints[id] = d;
+    }
+  }
+  app.hints = hints;
 }
 
 /** Bring up a tab: back from the workspace bar if minimized, and focused. */

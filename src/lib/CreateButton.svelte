@@ -14,7 +14,7 @@
     last: load<Provider>("lastAgent", "claude"),
     ownWorktree: load("agentWorktree", false),
     lastDir: load("lastAgentDir", ""),
-    menu: false, // the menu is open: it takes ⌘A/⌘T/⌘N/⇧⌘T to make panes in the folder it shows
+    menu: false, // the menu is open: it takes ⌘A/⌘T/⌘N/⌘E/⇧⌘T to make panes in the folder it shows
   });
 
   /** Where a new pane starts by default: the focused pane's repo, else the first repo, else the workspace folder. */
@@ -69,11 +69,12 @@
   // With no panes it sits in the middle. Makes an agent, a terminal, a note or a browser.
   // shortcut: pages (native views drawn over their pane) get the pointer, so near a browser pane the + only shows over
   // the gap beside it; to do better the page would have to report pointer moves near its edges.
-  import { Bot, Folder, Globe, NotebookPen, Plus, SquareTerminal } from "@lucide/svelte";
+  import { Bot, Folder, Globe, NotebookPen, PenTool, Plus, SquareTerminal } from "@lucide/svelte";
+  import KindTile from "./KindTile.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import { tabLabel } from "./Pane.svelte";
   import { providerName } from "./usageStats";
-  import { newNote, newTerminal, openBrowser } from "./state.svelte";
+  import { newCanvas, newNote, newTerminal, openBrowser } from "./state.svelte";
   import * as Lay from "./layout";
 
   let { empty = false }: { empty?: boolean } = $props();
@@ -186,22 +187,23 @@
   }
   const usable = $derived((made.launchers ?? []).filter((l) => l.command));
   const lead = $derived(usable.find((l) => l.agent === made.last) ?? usable[0]);
-  function make(kind: "agent" | "term" | "note" | "web", provider?: Provider) {
+  function make(kind: "agent" | "term" | "note" | "canvas" | "web", provider?: Provider) {
     close();
     if (kind === "agent") startAgent(startIn, provider, made.ownWorktree && isRepo(startIn), at);
     else if (kind === "term") newTerminal(startIn, at);
-    else if (kind === "note") newNote(at);
+    else if (kind === "note") newNote(at, startIn || undefined);
+    else if (kind === "canvas") newCanvas(at, startIn || undefined);
     else openBrowser("", undefined, at);
   }
   function setOwn(on: boolean) {
     made.ownWorktree = on;
     store.set("agentWorktree", String(on));
   }
-  // While open, the shortcuts shown (⌘A, ⌘T, ⌘N, ⇧⌘T) make their pane in the folder picked below.
+  // While open, the shortcuts shown (⌘A, ⌘T, ⌘N, ⌘E, ⇧⌘T) make their pane in the folder picked below.
   function key(e: KeyboardEvent) {
     if (!open || (e.target as Element).closest?.("input, textarea") || e.ctrlKey || e.altKey) return;
     const l = e.key.toLowerCase();
-    const k = !e.metaKey ? undefined : l === "t" ? (e.shiftKey ? "web" : "term") : e.shiftKey ? undefined : l === "a" ? "agent" : l === "n" ? "note" : undefined;
+    const k = !e.metaKey ? undefined : l === "t" ? (e.shiftKey ? "web" : "term") : e.shiftKey ? undefined : l === "a" ? "agent" : l === "n" ? "note" : l === "e" ? "canvas" : undefined;
     if (e.key === "Escape") close();
     else if (k) make(k);
     else return;
@@ -251,7 +253,7 @@
       <div class="head"><b>Create</b><span>{at ? atLabel : "a pane after the focused one"}</span></div>
       <div class="item">
         <button class="main" role="menuitem" onclick={() => make("agent")} disabled={made.launchers !== null && !lead}>
-          <span class="ico"><Bot size={16} strokeWidth={1.5} /></span>
+          <span class="ico"><KindTile family="agent" size={22}><Bot size={13} strokeWidth={1.6} /></KindTile></span>
           <span class="two"><span>New agent</span><small>{lead ? providerName[lead.agent] : "No agent installed"}{made.ownWorktree ? " · own worktree" : ""}</small></span>
         </button>
         <span class="provs">
@@ -261,9 +263,10 @@
         </span>
         <kbd>⌘A</kbd>
       </div>
-      <button class="item main" role="menuitem" onclick={() => make("term")}><span class="ico"><SquareTerminal size={16} strokeWidth={1.5} /></span><span class="two"><span>New terminal</span><small>{places.length > 1 ? "In the folder below" : "In the focused pane's repo"}</small></span><kbd>⌘T</kbd></button>
-      <button class="item main" role="menuitem" onclick={() => make("note")}><span class="ico"><NotebookPen size={16} strokeWidth={1.5} /></span><span class="two"><span>New note</span><small>Markdown; ⌘S saves it</small></span><kbd>⌘N</kbd></button>
-      <button class="item main" role="menuitem" onclick={() => make("web")}><span class="ico"><Globe size={16} strokeWidth={1.5} /></span><span class="two"><span>New browser</span><small>With this workspace's logins</small></span><kbd>⇧⌘T</kbd></button>
+      <button class="item main" role="menuitem" onclick={() => make("term")}><span class="ico"><KindTile family="process" size={21}><SquareTerminal size={12} strokeWidth={1.6} /></KindTile></span><span class="two"><span>New terminal</span><small>{places.length > 1 ? "In the folder below" : "In the focused pane's repo"}</small></span><kbd>⌘T</kbd></button>
+      <button class="item main" role="menuitem" onclick={() => make("note")}><span class="ico"><KindTile family="document" size={21}><NotebookPen size={10} strokeWidth={1.6} /></KindTile></span><span class="two"><span>New note</span><small>Markdown in the project's .pretorium</small></span><kbd>⌘N</kbd></button>
+      <button class="item main" role="menuitem" onclick={() => make("canvas")}><span class="ico"><KindTile family="canvas" size={21}><PenTool size={11} strokeWidth={1.6} /></KindTile></span><span class="two"><span>New canvas</span><small>Excalidraw drawing in .pretorium</small></span><kbd>⌘E</kbd></button>
+      <button class="item main" role="menuitem" onclick={() => make("web")}><span class="ico"><KindTile family="window" size={19}><Globe size={9} strokeWidth={1.75} /></KindTile></span><span class="two"><span>New browser</span><small>With this workspace's logins</small></span><kbd>⇧⌘T</kbd></button>
       {#if places.length > 1}
         <div class="sep"></div>
         <div class="opt">

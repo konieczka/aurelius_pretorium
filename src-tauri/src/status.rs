@@ -92,6 +92,12 @@ impl Signals {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prompt_in(&s.rows(0, s.size().1).collect::<Vec<_>>()))).ok().flatten()
     }
 
+    /// The approval that's up, if one is: what it's about, and the keys that answer it.
+    pub fn approval(&self) -> Option<Approval> {
+        let s = self.screen.screen();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| approval_in(&s.rows(0, s.size().1).collect::<Vec<_>>()))).ok().flatten()
+    }
+
     /// The agent's latest step on screen (for its pane's header): see `doing_in`.
     pub fn doing(&self) -> Option<String> {
         let s = self.screen.screen();
@@ -134,12 +140,19 @@ const FRAME: [char; 9] = ['│', '┃', '║', '|', '╭', '╮', '╰', '╯', 
 const BOTTOM: usize = 20; // non-blank rows from the bottom a prompt's choices are looked for in
 const ABOVE: usize = 12; // rows above its first choice its question is looked for in (a command or diff in between)
 
-fn prompt_in(rows: &[String]) -> Option<Ask> {
-    let lines: Vec<String> = rows
+/// The screen's non-blank rows, without frames, as drawn (for showing) and lowercased (for reading).
+fn tidy(rows: &[String]) -> (Vec<String>, Vec<String>) {
+    let shown: Vec<String> = rows
         .iter()
-        .map(|r| r.trim_matches(|c: char| c.is_whitespace() || FRAME.contains(&c)).replace('\u{2019}', "'").to_lowercase())
+        .map(|r| r.trim_matches(|c: char| c.is_whitespace() || FRAME.contains(&c)).replace('\u{2019}', "'"))
         .filter(|l| !l.is_empty())
         .collect();
+    let lower = shown.iter().map(|l| l.to_lowercase()).collect();
+    (shown, lower)
+}
+
+fn prompt_in(rows: &[String]) -> Option<Ask> {
+    let (_, lines) = tidy(rows);
     let from = lines.len().saturating_sub(BOTTOM);
     let choices: Vec<(usize, bool, &str)> = lines.iter().enumerate().skip(from).filter_map(|(i, l)| choice(l).map(|(c, t)| (i, c, t))).collect();
     let &(first, _, _) = choices.first()?;
@@ -152,6 +165,38 @@ fn prompt_in(rows: &[String]) -> Option<Ask> {
     }
     let footer = lines[first..].iter().any(|l| FOOTERS.iter().any(|f| l.contains(f)));
     (choices.iter().any(|(_, c, _)| *c) && (head.is_some() || footer)).then_some(Ask::Question)
+}
+
+/// An approval that's up: what it asks to do (for the pane's header), and the keys that answer it. A key is only known
+/// when it's unambiguous: Allow presses Enter with the cursor already on the first plain "yes" (never an "always" one),
+/// Deny presses Esc when a choice says Esc means no. Anything else is answered in the terminal.
+#[derive(Debug, PartialEq)]
+pub struct Approval {
+    pub about: Option<String>,
+    pub allow: Option<&'static str>,
+    pub deny: Option<&'static str>,
+}
+
+fn approval_in(rows: &[String]) -> Option<Approval> {
+    if prompt_in(rows) != Some(Ask::Approval) {
+        return None;
+    }
+    let (shown, lines) = tidy(rows);
+    let from = lines.len().saturating_sub(BOTTOM);
+    let choices: Vec<(usize, bool, &str)> = lines.iter().enumerate().skip(from).filter_map(|(i, l)| choice(l).map(|(c, t)| (i, c, t))).collect();
+    let first = choices.first()?.0;
+    let yes = choices.iter().find(|(_, _, t)| (t.starts_with("yes") || t.starts_with("allow")) && !APPROVALS.iter().any(|a| t.starts_with(a)));
+    let allow = yes.is_some_and(|(_, cursor, _)| *cursor).then_some("\r");
+    let deny = choices.iter().any(|(_, _, t)| t.starts_with("no") && t.contains("(esc)")).then_some("\x1b");
+    // What it's about: Codex puts the command under its question, Claude Code under a "Bash command" title above it;
+    // otherwise the question says it ("Do you want to make this edit to app.ts?").
+    let top = first.saturating_sub(ABOVE);
+    let about = (top..first).rev().find(|&i| HEADS.iter().any(|h| lines[i].starts_with(h))).map(|h| {
+        let titled = (top..h).find(|&i| lines[i] == "bash command").filter(|&i| i + 1 < h);
+        let line = if h + 1 < first { shown[h + 1].trim_start_matches("$ ") } else if let Some(i) = titled { &shown[i + 1] } else { &shown[h] };
+        line.trim().chars().take(LONGEST).collect()
+    });
+    Some(Approval { about, allow, deny })
 }
 
 // What an agent is at, read off the screen: the last step it drew. Claude Code marks steps and replies with "⏺"
@@ -620,6 +665,29 @@ mod tests {
         let picker = b" \xe2\x98\x90 Scope\r\n\r\nWhich files should change?\r\n\r\n\xe2\x9d\xaf 1. Just src\r\n  2. Everything\r\n\r\nEnter to select \xc2\xb7 \xe2\x86\x91/\xe2\x86\x93 to navigate \xc2\xb7 Esc to cancel";
         assert_eq!(screen(picker), Some(Ask::Question));
         assert_eq!(screen(b"\x1b[1mDo you trust this workspace?\r\n\xe2\x9d\xaf 1. Trust\r\n  2. Quit"), Some(Ask::Question));
+    }
+
+    fn approval(text: &[u8]) -> Option<Approval> {
+        let mut s = Signals::default();
+        s.feed(text);
+        s.approval()
+    }
+
+    #[test]
+    fn approvals_say_what_they_are_about_and_how_to_answer() {
+        let claude = b"\x1b[1m Bash command\x1b[0m\r\n   sqlx migrate run\r\n   Run the migrations\r\n\r\n Do you want to proceed?\r\n \xe2\x9d\xaf 1. Yes\r\n   2. Yes, and don\xe2\x80\x99t ask again for sqlx commands\r\n   3. No, and tell Claude what to do differently (esc)\r\n";
+        assert_eq!(approval(claude), Some(Approval { about: Some("sqlx migrate run".into()), allow: Some("\r"), deny: Some("\x1b") }));
+        let codex = b"\x1b[3;3HWould\x1b[3;9Hyou\x1b[3;13Hlike to run the following command?\x1b[5;5H$ cargo test\x1b[7;3H\xe2\x80\xba 1. Yes, proceed (y)\x1b[8;5H2. No, and tell Codex what to do differently (esc)";
+        assert_eq!(approval(codex), Some(Approval { about: Some("cargo test".into()), allow: Some("\r"), deny: Some("\x1b") }));
+        let edit = " Do you want to make this edit to session.ts?\r\n \u{276f} 1. Yes\r\n   2. Yes, allow all edits during this session\r\n   3. No, and tell Claude what to do differently (esc)\r\n";
+        assert_eq!(approval(edit.as_bytes()).unwrap().about.as_deref(), Some("Do you want to make this edit to session.ts?"));
+        // The cursor moved off "Yes" (onto "don't ask again"): Enter would do something else, so no Allow.
+        let moved = "Do you want to proceed?\r\n  1. Yes\r\n \u{276f} 2. Yes, and don't ask again\r\n  3. No, and tell Claude what to do differently (esc)\r\n";
+        assert_eq!(approval(moved.as_bytes()).unwrap().allow, None);
+        // No choice says Esc is no: no Deny.
+        assert_eq!(approval(b"\x1b[1mRun this command?\x1b[0m\r\n\xe2\x9d\xaf 1. Yes\r\n  2. No").unwrap().deny, None);
+        // A question isn't an approval.
+        assert_eq!(approval(b"Which files?\r\n\xe2\x9d\xaf 1. Just src\r\n  2. Everything\r\n\r\nEnter to select"), None);
     }
 
     // What agents print while they work: the phrases prompts use, but no prompt.

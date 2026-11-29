@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { byProject, cleanTitle, fleetRows, fmtSpan, type Row } from "./fleet";
+import { byProject, cleanTitle, fleetRows, fmtSpan, nowLine, type Row } from "./fleet";
 import type { Shell } from "./agents.svelte";
 import type { Tab } from "./layout";
 
 const term = (id: string, more: Partial<Tab & { kind: "term" }> = {}): Tab => ({ id, kind: "term", cwd: "/p", ...more });
-const shell = (more: Partial<Shell>): Shell => ({ agent: "claude", quiet: null, title: "", cwd: "/p", busy: false, attention: false, asking: null, since: 0, doing: null, job: null, ...more });
+const shell = (more: Partial<Shell>): Shell => ({ agent: "claude", quiet: null, title: "", cwd: "/p", busy: false, attention: false, asking: null, since: 0, doing: null, about: null, answerable: false, job: null, ...more });
 
 test("one row per agent, most urgent first", () => {
   const rows = fleetRows(
@@ -69,4 +69,12 @@ test("titles lose the status glyph", () => {
 
 test("spans", () => {
   expect([fmtSpan(4200), fmtSpan(125_000), fmtSpan(3 * 3600_000 + 5), fmtSpan(50 * 3600_000)]).toEqual(["4s", "2m", "3h", "2d"]);
+});
+
+test("an agent's step reads as a verb and what it's on", () => {
+  expect(nowLine("Update(src/auth/session.ts)")).toEqual({ verb: "Editing", what: "src/auth/session.ts" });
+  expect(nowLine("Bash(cargo test forum::sweep)")).toEqual({ verb: "Running", what: "cargo test forum::sweep" });
+  expect(nowLine("Frobnicate(x)")).toEqual({ verb: "Frobnicate", what: "x" });
+  expect(nowLine("Ran cargo test")).toEqual({ verb: "", what: "Ran cargo test" });
+  expect(nowLine("I'll read the panel (first).")).toEqual({ verb: "", what: "I'll read the panel (first)." });
 });

@@ -42,6 +42,8 @@ export type Shell = {
   asking: "question" | "approval" | null; // a prompt is up that hasn't been typed into
   since: number; // ms since the agent came or went, or started or stopped working (as of `polled`)
   doing: string | null; // the agent's latest step on screen ("Read(src/app.ts)")
+  about: string | null; // what the approval that's up asks to do ("cargo test")
+  answerable: boolean; // that approval can be answered from the pane's header (pty_answer)
   job: string | null; // what runs in the foreground when it isn't an agent ("pnpm dev")
 };
 export const shells = $state({ all: {} as Record<string, Shell>, polled: 0 });

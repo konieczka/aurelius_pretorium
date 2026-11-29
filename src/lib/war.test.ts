@@ -4,7 +4,7 @@ import type { Row } from "./fleet";
 import type { Container, Listener } from "./Infra.svelte";
 import type { Row as UsageRow } from "./usageStats";
 
-const row = (id: string, cwd: string, more: Partial<Row> = {}): Row => ({ id, ws: "w", tab: null, agent: "claude", status: "idle", asking: null, label: "", cwd, since: 0, ...more });
+const row = (id: string, cwd: string, more: Partial<Row> = {}): Row => ({ id, ws: "w", tab: null, agent: "claude", status: "idle", asking: null, label: "", doing: null, about: null, cwd, since: 0, ...more });
 const listener = (pid: number, root: string, tab: string | null = null): Listener => ({ pid, ports: [3000], name: "vite", args: "vite", cwd: root, root, kind: "project", tab });
 const container = (id: string, root: string, state = "running"): Container => ({ id, name: `${id}-1`, image: "postgres:17", state, status: "", ports: [{ host: 5432, inner: 5432 }], project: "", service: id, root, dir: root });
 // A worktree belongs to its main checkout, like Fleet groups it

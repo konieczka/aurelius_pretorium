@@ -41,7 +41,7 @@
   import Forum from "$lib/Forum.svelte";
   import { closeSettings, settings, toggleSettings } from "$lib/settingsView.svelte";
   import {
-    app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, openBrowser, refreshRepo, repoKey, scopeDir, setFollow, setPreset, setScope, startCreate, toggleFleet, toggleSidebar,
+    app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, newCanvas, moveFocus, noteFocus, showHints, openBrowser, refreshRepo, repoKey, scopeDir, setFollow, setPreset, setScope, startCreate, toggleFleet, toggleSidebar,
     isShown, showMode, sidebarModes, toggleSidebarRows, toggleUnfold, type SidebarMode,
   } from "$lib/state.svelte";
 
@@ -55,6 +55,7 @@
   initUpdates();
   warmUsage();
   $effect(save);
+  $effect(() => noteFocus(app.focused));
   $effect(watchAgents);
   $effect(trackActivity);
   $effect(watchInfra);
@@ -98,8 +99,20 @@
     else if (v) openFolder(v);
   }
 
+  // ⇧⌘ held for a moment: the panes next to the focused one show which arrow reaches them.
+  let hintTimer: ReturnType<typeof setTimeout> | undefined;
+  function hideHints() {
+    clearTimeout(hintTimer);
+    if (Object.keys(app.hints).length) showHints(false);
+  }
+  const onKeyUp = (e: KeyboardEvent) => !(e.metaKey && e.shiftKey) && hideHints();
+
   function onKey(e: KeyboardEvent) {
     const k = e.key.toLowerCase();
+    if ((k === "meta" || k === "shift") && e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey) {
+      clearTimeout(hintTimer);
+      hintTimer = setTimeout(() => showHints(true), 500);
+    } else if (!k.startsWith("arrow")) hideHints();
     // Typing into a pane hands ⌘Z back to it. Programmatic focus (a tab mounting) deliberately doesn't.
     if (!e.metaKey && !e.ctrlKey && (e.target as Element).closest?.("main")) app.treeFocused = false;
     // Tree undo/delete/cut/copy/paste only when the sidebar has focus; otherwise ⌘Z belongs to the editor/terminal.
@@ -146,18 +159,24 @@
       k === "s" && agents.open ? saveAgentFile :
       // ⌥⌘0…5: Custom, then the layout presets (by key position: ⌥ turns the digits into other characters)
       e.altKey && /^Digit[0-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1] ?? "custom") :
+      // ⇧⌘ + arrows: focus the pane that way, from any pane (terminals pass ⌘ keys on; editors' select-to-edge loses out)
+      k.startsWith("arrow") && e.shiftKey && !e.altKey && !e.ctrlKey ? () => {
+        moveFocus(k.slice(5) as L.Dir);
+        if (Object.keys(app.hints).length) setTimeout(() => showHints(true), 60);
+      } :
       k === "t" && e.shiftKey ? () => openBrowser() :
       k === "t" ? newTerminal :
       // Elsewhere ⌘L, ⌘[ and ⌘] are the editor's (select line, indent)
       k === "l" && t?.kind === "web" ? () => focusAddress(t.id) :
       k === "[" && t?.kind === "web" ? () => browserGo(t.id, -1) :
       k === "]" && t?.kind === "web" ? () => browserGo(t.id, 1) :
-      k === "n" ? newNote :
+      k === "n" ? () => newNote() :
+      k === "e" && !e.shiftKey ? () => newCanvas() :
       // ⌘A stays select-all in fields and editors; elsewhere (terminals ignore ⌘ keys) it starts an agent.
       k === "a" && !e.shiftKey && !(e.target as Element).closest?.("input, textarea:not(.xterm-helper-textarea), [contenteditable]") ? quickAgent :
       k === "w" ? () => t && closeTab(t.id) :
       k === "s" ? () => t?.kind === "file" && saveEditor(t.id) :
-      k === "e" ? () => t?.kind === "file" && hasPreview(t.path) && (t.preview = !t.preview) :
+      k === "v" && e.shiftKey && t?.kind === "file" && hasPreview(t.path) ? () => (t.preview = !t.preview) :
       null;
     if (!act) return;
     e.preventDefault();
@@ -166,7 +185,7 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={onKey} />
+<svelte:window onkeydowncapture={onKey} onkeyup={onKeyUp} onblur={hideHints} />
 
 {#snippet actions(m: SidebarMode)}
   {#if m === "files"}

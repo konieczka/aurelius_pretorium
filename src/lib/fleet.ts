@@ -15,6 +15,8 @@ export type Row = {
   status: Status;
   asking: Shell["asking"];
   label: string; // the tab's name, or what the agent put in the terminal title ("" = neither)
+  doing: string | null; // its latest step on screen
+  about: string | null; // what the approval that's up asks to do
   cwd: string;
   since: number | null; // ms in this status, as of the last poll
 };
@@ -43,10 +45,10 @@ export function fleetRows(workspaces: { id: string; tabs: Tab[] }[], shells: Rec
       const s = shells[t.id];
       const agent = s ? s.agent : t.agent;
       if (!agent) continue;
-      rows.push({ id: t.id, ws: w.id, tab: t, agent, status: s ? statusOf(s) : "asleep", asking: s?.asking ?? null, label: t.name || cleanTitle(s?.title ?? "", s?.cwd || t.cwd, agent), cwd: s?.cwd || t.cwd, since: s ? s.since : null });
+      rows.push({ id: t.id, ws: w.id, tab: t, agent, status: s ? statusOf(s) : "asleep", asking: s?.asking ?? null, label: t.name || cleanTitle(s?.title ?? "", s?.cwd || t.cwd, agent), doing: s?.doing ?? null, about: s?.about ?? null, cwd: s?.cwd || t.cwd, since: s ? s.since : null });
     }
   for (const [id, s] of Object.entries(shells))
-    if (s.agent && !placed.has(id)) rows.push({ id, ws: null, tab: null, agent: s.agent, status: statusOf(s), asking: s.asking, label: cleanTitle(s.title, s.cwd, s.agent), cwd: s.cwd, since: s.since });
+    if (s.agent && !placed.has(id)) rows.push({ id, ws: null, tab: null, agent: s.agent, status: statusOf(s), asking: s.asking, label: cleanTitle(s.title, s.cwd, s.agent), doing: s.doing, about: s.about, cwd: s.cwd, since: s.since });
   // Most urgent first; within a status, the latest change first (asleep ones keep workspace order).
   const rank = (r: Row) => STATUSES.indexOf(r.status);
   return rows.sort((a, b) => rank(a) - rank(b) || (a.since ?? Infinity) - (b.since ?? Infinity));
@@ -74,4 +76,17 @@ export function fmtSpan(ms: number) {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
   return `${Math.floor(s / 86400)}d`;
+}
+
+// Claude Code's tools, as the verb for what it's doing with them.
+const VERBS: Record<string, string> = {
+  Read: "Reading", Update: "Editing", Edit: "Editing", MultiEdit: "Editing", NotebookEdit: "Editing", Write: "Writing", Bash: "Running",
+  Grep: "Searching", Search: "Searching", Glob: "Finding", LS: "Listing", WebFetch: "Fetching", WebSearch: "Searching the web", Task: "Delegating", Agent: "Delegating",
+};
+
+/** An agent's step as the header's now line: "Update(src/x.ts)" -> Editing src/x.ts. A tool we don't know keeps its name
+ * as the verb; anything else (Codex's "Ran cargo test", a sentence) is shown as it is, without a verb. */
+export function nowLine(doing: string): { verb: string; what: string } {
+  const m = /^([A-Z][A-Za-z]*)\((.*)\)$/.exec(doing.trim());
+  return m ? { verb: VERBS[m[1]] ?? m[1], what: m[2] } : { verb: "", what: doing.trim() };
 }

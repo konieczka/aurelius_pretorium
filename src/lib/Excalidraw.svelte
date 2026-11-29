@@ -115,7 +115,7 @@
   <div class="empty">
     <FileWarning size={28} strokeWidth={1.25} />
     <span>{failed}</span>
-    <small>Edit its JSON with ⌘E.</small>
+    <small>Edit its JSON with ⇧⌘V.</small>
   </div>
 {/if}
 

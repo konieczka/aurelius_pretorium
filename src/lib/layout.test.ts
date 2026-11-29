@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { board, insertAfter, insertAt, layoutTree, leaves, migrate, minimize, movePath, place, readBoard, remove, replace, restore, swap, treeOf, visible, type Tab } from "./layout";
+import { board, familyOf, insertAfter, insertAt, layoutTree, leaves, migrate, minimize, movePath, neighbor, place, readBoard, remove, replace, restore, swap, treeOf, visible, type Rect, type Tab } from "./layout";
 
 const t = (id: string): Tab => ({ id, kind: "term", cwd: "/w" });
 const ids = (tabs: Tab[]) => tabs.map((x) => x.id);
@@ -185,4 +185,45 @@ test("a stored tree is checked and fitted to the tabs", () => {
   const dup = readBoard({ items: tabs, hidden: [], preset: "custom", sizes: {}, tree: { dir: "row", kids: ["a", "a"], fr: [1, 1] } })!;
   expect(dup.preset).toBe("auto");
   expect(readBoard({ items: tabs, hidden: [], preset: "grid", sizes: {} })!.tree).toBeUndefined(); // boards from before
+});
+
+test("a pane's family: agent, process, document, canvas or window", () => {
+  expect(familyOf({ id: "a", kind: "term", cwd: "/w", agent: "claude" })).toBe("agent");
+  expect(familyOf({ id: "a", kind: "term", cwd: "/w", agent: "claude" }, null)).toBe("process");
+  expect(familyOf({ id: "s", kind: "term", cwd: "/w" })).toBe("process");
+  expect(familyOf({ id: "n", kind: "file", path: "/w/.pretorium/notes/a.md" })).toBe("document");
+  expect(familyOf({ id: "c", kind: "file", path: "/w/.pretorium/canvases/a.excalidraw" })).toBe("canvas");
+  expect(familyOf({ id: "d", kind: "diff", path: "/w/a.ts", staged: false })).toBe("document");
+  expect(familyOf({ id: "b", kind: "web", url: "" })).toBe("window");
+});
+
+// A tall pane on the left, two stacked in the middle, a tall one on the right (8px gutters).
+const R = (id: string, x: number, y: number, w: number, h: number): Rect => ({ id, x, y, w, h });
+const board3 = [R("a", 0, 0, 300, 600), R("b", 308, 0, 300, 296), R("c", 308, 304, 300, 296), R("d", 616, 0, 300, 600)];
+
+test("⇧⌘ + arrows move to the pane that way", () => {
+  expect(neighbor(board3, "c", "left")).toBe("a");
+  expect(neighbor(board3, "c", "right")).toBe("d");
+  expect(neighbor(board3, "c", "up")).toBe("b");
+  expect(neighbor(board3, "b", "down")).toBe("c");
+  expect(neighbor(board3, "c", "down")).toBeUndefined();
+  expect(neighbor(board3, "a", "left")).toBeUndefined();
+});
+
+test("between equally close panes, back to the one focused last; else the one sharing most of the edge", () => {
+  expect(neighbor(board3, "a", "right", ["c", "b"])).toBe("c");
+  expect(neighbor(board3, "a", "right", ["b"])).toBe("b");
+  const uneven = [R("a", 0, 0, 300, 600), R("b", 308, 0, 300, 196), R("c", 308, 204, 300, 396)];
+  expect(neighbor(uneven, "a", "right")).toBe("c");
+});
+
+test("the next column over, not a further one focused more recently", () => {
+  const cols = [R("a", 0, 0, 200, 600), R("b", 208, 0, 200, 600), R("c", 416, 0, 200, 600)];
+  expect(neighbor(cols, "a", "right", ["c"])).toBe("b");
+});
+
+test("with nothing lined up, the nearest pane diagonally", () => {
+  const stair = [R("a", 0, 0, 300, 290), R("b", 308, 300, 300, 290), R("c", 616, 600, 300, 290)];
+  expect(neighbor(stair, "a", "right")).toBe("b");
+  expect(neighbor(stair, "a", "down")).toBe("b");
 });
