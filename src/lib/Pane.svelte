@@ -643,7 +643,7 @@
     transition: opacity var(--dur-base) var(--ease-standard);
   }
   .pane:not(.focused) .body::after {
-    opacity: 0.3;
+    opacity: 0.12;
   }
   .pane:not(.focused):hover .body::after {
     opacity: 0;

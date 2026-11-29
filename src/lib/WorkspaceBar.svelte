@@ -151,11 +151,17 @@
   });
 
   const focus = (el: HTMLInputElement) => (el.focus(), el.select());
+  /** A click on the bare bar (not a tab or tool) lets go of the focused pane. */
+  function unfocus(e: PointerEvent) {
+    if (!(e.target as HTMLElement).hasAttribute("data-tauri-drag-region")) return;
+    app.focused = "";
+    (document.activeElement as HTMLElement | null)?.blur();
+  }
 </script>
 
 <!-- Plane 0: drawn straight on the field. Bare field (data-tauri-drag-region, which doesn't reach children) drags the
      window; the workspace tabs and the tools sit in glass capsules. -->
-<div class="bar" class:merging={ws.incoming} class:fullscreen data-tauri-drag-region role="tablist" tabindex="-1" bind:this={bar} onpointermove={move} onpointerup={up} onlostpointercapture={up}>
+<div class="bar" class:merging={ws.incoming} class:fullscreen data-tauri-drag-region role="tablist" tabindex="-1" bind:this={bar} onpointerdown={unfocus} onpointermove={move} onpointerup={up} onlostpointercapture={up}>
   <!-- Always here, before the logo, so toggling the sidebar doesn't shift the tabs -->
   <button
     class="icon-btn"
