@@ -47,7 +47,7 @@ export async function loadForum(at: string): Promise<ForumData> {
     invoke<Run[]>("run_list", { repo: at }).catch(() => [] as Run[]),
     invoke<Check[]>("check_latest", { repo: at }).catch(() => [] as Check[]),
     invoke<RepoSettings>("repo_settings_get", { repo: at }).catch(() => null),
-    invoke<LocalPull[]>("pull_list", { repo: at }).catch(() => [] as LocalPull[]),
+    invoke<LocalPull[] | null>("pull_list", { repo: at }).then((p) => p ?? [], () => [] as LocalPull[]),
   ]);
   const heads = parseHeads(headsOut);
   const worktrees = parseWorktrees(worktreesOut);
