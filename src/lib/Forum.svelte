@@ -51,7 +51,8 @@
       const v = await ghForum(at, force);
       if (at === repo) gh = v;
     } catch (e) {
-      if (at === repo) gh = { state: "stale", message: String(e), remote: gh?.remote ?? null, data: gh?.data ?? null, fetchedAt: gh?.fetchedAt ?? 0 };
+      // Never reached GitHub at all (no gh_forum, say): only Local, as with no remote
+      if (at === repo) gh = { state: gh?.remote ? "stale" : "none", message: String(e), remote: gh?.remote ?? null, data: gh?.data ?? null, fetchedAt: gh?.fetchedAt ?? 0 };
     } finally {
       ghLooking = false;
     }

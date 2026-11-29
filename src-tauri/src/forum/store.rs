@@ -84,6 +84,28 @@ const MIGRATIONS: &[&str] = &["
         data TEXT NOT NULL,
         fetched_at INTEGER NOT NULL
     );
+", "
+    -- Tasks and review comments moved to .pretorium (see local.rs): a run's task_id is now the issue's number there,
+    -- so it can't reference this table any more. The old tables stay until every repo has been imported.
+    CREATE TABLE runs_new (
+        id INTEGER PRIMARY KEY,
+        task_id INTEGER,
+        repo TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        worktree TEXT NOT NULL,
+        shell_id TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        executor TEXT NOT NULL DEFAULT 'host',
+        started_at INTEGER NOT NULL,
+        agent_seen_at INTEGER,
+        ended_at INTEGER,
+        end_reason TEXT
+    );
+    INSERT INTO runs_new SELECT r.id, (SELECT t.num FROM tasks t WHERE t.id = r.task_id), r.repo, r.branch, r.worktree, r.shell_id,
+        r.agent, r.executor, r.started_at, r.agent_seen_at, r.ended_at, r.end_reason FROM runs r;
+    DROP TABLE runs;
+    ALTER TABLE runs_new RENAME TO runs;
+    CREATE INDEX runs_open ON runs (shell_id) WHERE ended_at IS NULL;
 "];
 
 /// Bring a connection to the current schema, each step whole or not at all.
@@ -158,10 +180,12 @@ pub fn task_list(conn: &Connection, repo: &str) -> Res<Vec<Task>> {
     rows.collect::<Result<_, _>>().map_err(err)
 }
 
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn task_get(conn: &Connection, id: i64) -> Res<Task> {
     conn.query_row(&format!("SELECT {TASK} FROM tasks WHERE id = ?1"), [id], task).optional().map_err(err)?.ok_or_else(|| format!("No task {id}"))
 }
 
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 fn title_of(title: &str) -> Res<&str> {
     match title.trim() {
         "" => Err("A task needs a title".into()),
@@ -170,6 +194,7 @@ fn title_of(title: &str) -> Res<&str> {
 }
 
 /// A new open task, numbered after the repo's last one. Tasks are never deleted, so a number is never used twice.
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn task_create(conn: &Connection, repo: &str, title: &str, body: &str, now: i64) -> Res<Task> {
     let id: i64 = conn
         .query_row(
@@ -183,33 +208,39 @@ pub fn task_create(conn: &Connection, repo: &str, title: &str, body: &str, now: 
     task_get(conn, id)
 }
 
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn task_update(conn: &Connection, id: i64, title: &str, body: &str, now: i64) -> Res<Task> {
     conn.execute("UPDATE tasks SET title = ?2, body = ?3, updated_at = ?4 WHERE id = ?1", params![id, title_of(title)?, body, now]).map_err(err)?;
     task_get(conn, id)
 }
 
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn task_set_state(conn: &Connection, id: i64, state: &str, now: i64) -> Res<Task> {
     conn.execute("UPDATE tasks SET state = ?2, updated_at = ?3 WHERE id = ?1", params![id, state, now]).map_err(err)?;
     task_get(conn, id)
 }
 
 /// Where a task works, once it has been started.
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn task_set_work(conn: &Connection, id: i64, branch: &str, worktree: &str, now: i64) -> Res<Task> {
     conn.execute("UPDATE tasks SET branch = ?2, worktree = ?3, updated_at = ?4 WHERE id = ?1", params![id, branch, worktree, now]).map_err(err)?;
     task_get(conn, id)
 }
 
 /// A task's work went in: it's done, and remembers the commit.
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn task_mark_merged(conn: &Connection, repo: &str, branch: &str, sha: &str, now: i64) -> Res<()> {
     conn.execute("UPDATE tasks SET state = 'done', merged_sha = ?3, updated_at = ?4 WHERE repo = ?1 AND branch = ?2 AND state = 'open'", params![repo, branch, sha, now]).map(|_| ()).map_err(err)
 }
 
 /// Whether the work on `branch` was merged here, for a task. Squashing leaves git no way to tell.
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn branch_was_merged(conn: &Connection, repo: &str, branch: &str) -> Res<bool> {
     conn.query_row("SELECT EXISTS (SELECT 1 FROM tasks WHERE repo = ?1 AND branch = ?2 AND merged_sha IS NOT NULL)", [repo, branch], |r| r.get(0)).map_err(err)
 }
 
 /// A task's branch and worktree are gone: it keeps its record, and its merged commit.
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn task_clear_work(conn: &Connection, repo: &str, branch: &str, now: i64) -> Res<()> {
     conn.execute("UPDATE tasks SET branch = NULL, worktree = NULL, updated_at = ?3 WHERE repo = ?1 AND branch = ?2", params![repo, branch, now]).map(|_| ()).map_err(err)
 }
@@ -327,6 +358,7 @@ fn comment(r: &Row) -> rusqlite::Result<Comment> {
     })
 }
 
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub struct NewComment<'a> {
     pub repo: &'a str,
     pub branch: &'a str,
@@ -337,6 +369,7 @@ pub struct NewComment<'a> {
     pub body: &'a str,
 }
 
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn comment_add(conn: &Connection, c: &NewComment, now: i64) -> Res<Comment> {
     let body = c.body.trim();
     if body.is_empty() {
@@ -357,14 +390,17 @@ pub fn comment_list(conn: &Connection, repo: &str, branch: &str) -> Res<Vec<Comm
     rows.collect::<Result<_, _>>().map_err(err)
 }
 
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn comment_delete(conn: &Connection, id: i64) -> Res<()> {
     conn.execute("DELETE FROM comments WHERE id = ?1", [id]).map(|_| ()).map_err(err)
 }
 
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn comment_resolve(conn: &Connection, id: i64, now: i64) -> Res<()> {
     conn.execute("UPDATE comments SET resolved_at = ?2 WHERE id = ?1", [id, now]).map(|_| ()).map_err(err)
 }
 
+#[cfg(test)] // the old tables: only their import (local.rs) reads them now; tests still seed them
 pub fn comment_mark_sent(conn: &Connection, ids: &[i64], now: i64) -> Res<()> {
     for id in ids {
         conn.execute("UPDATE comments SET sent_at = ?2 WHERE id = ?1", [*id, now]).map_err(err)?;

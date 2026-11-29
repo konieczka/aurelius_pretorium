@@ -73,16 +73,13 @@ impl Forum {
         if r.shell_id.is_empty() || !r.shell_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(format!("Bad shell id: {}", r.shell_id));
         }
-        let repo = match r.task_id {
-            Some(id) => self.db(|c| store::task_get(c, id))?.repo,
-            None => r.repo.clone(),
-        };
+        let repo = r.repo.clone();
         let lock = self.repo_lock(&repo);
         let _one_at_a_time = lock.lock().unwrap();
-        // Read under the lock: it may have changed while waiting
-        let task = r.task_id.map(|id| self.db(|c| store::task_get(c, id))).transpose()?;
+        // Read under the lock: it may have changed while waiting. A task is the repo's local issue L-<task_id>.
+        let task = r.task_id.map(|n| local::task_get(Path::new(&repo), n)).transpose()?;
         let (branch, path) = match &task {
-            Some(t) if t.state != "open" => return Err(format!("T-{} is {}: reopen it to run it", t.num, t.state)),
+            Some(t) if t.state != "open" => return Err(format!("L-{} is {}: reopen it to run it", t.num, t.state)),
             Some(t) => {
                 let (branch, path) = gitops::names(&repo, t.num, &t.title);
                 (t.branch.clone().unwrap_or(branch), t.worktree.clone().unwrap_or(path))
@@ -105,11 +102,8 @@ impl Forum {
         let worktree = gitops::ensure_worktree(&repo, &branch, &path, &r.base)?;
         let prompt_path = self.write_prompt(&r.shell_id, &r.prompt)?;
         let new = store::NewRun { task_id: r.task_id, repo: &repo, branch: &branch, worktree: &worktree, shell_id: &r.shell_id, agent: &r.agent };
-        let (task, run) = self.db(|c| {
-            let run = store::run_insert(c, &new, now)?;
-            let task = task.as_ref().map(|t| store::task_set_work(c, t.id, &branch, &worktree, now)).transpose()?;
-            Ok((task, run))
-        })?;
+        let run = self.db(|c| store::run_insert(c, &new, now))?;
+        let task = task.as_ref().map(|t| local::task_set_work(Path::new(&repo), t.num, &branch, &worktree, now)).transpose()?;
         self.tracks.lock().unwrap().insert(r.shell_id, (run.id, RunTrack::new(Instant::now())));
         Ok(Started { task, run, prompt_path: prompt_path.to_string_lossy().into_owned() })
     }
@@ -141,7 +135,7 @@ impl Forum {
             return Err(format!("An agent is still running on {}", r.branch));
         }
         let sha = gitops::merge(&gitops::Merge { repo: &r.repo, target: &r.target, branch: &r.branch, expected_tip: &r.expected_tip, squash: r.squash, message: &r.message })?;
-        self.db(|c| store::task_mark_merged(c, &r.repo, &r.branch, &sha, now))?;
+        local::mark_merged(Path::new(&r.repo), &r.branch, &sha, now)?;
         Ok(sha)
     }
 
@@ -149,7 +143,7 @@ impl Forum {
     pub fn cleanup_review(&self, repo: &str, target: &str, branch: &str, now: i64) -> Res<()> {
         let lock = self.repo_lock(repo);
         let _one_at_a_time = lock.lock().unwrap();
-        let merged_here = self.db(|c| store::branch_was_merged(c, repo, branch))?;
+        let merged_here = local::branch_was_merged(Path::new(repo), branch);
         gitops::cleanup(repo, target, branch, merged_here)?;
         let shells: Vec<String> = self.db(|c| store::run_list(c, repo))?.into_iter().filter(|r| r.branch == branch).map(|r| r.shell_id).collect();
         {
@@ -159,10 +153,8 @@ impl Forum {
                 let _ = std::fs::remove_dir_all(self.dir.join("runs").join(s));
             }
         }
-        self.db(|c| {
-            store::run_end_on_branch(c, repo, branch, "cleaned_up", now)?;
-            store::task_clear_work(c, repo, branch, now)
-        })
+        self.db(|c| store::run_end_on_branch(c, repo, branch, "cleaned_up", now))?;
+        local::clear_work(Path::new(repo), branch, now)
     }
 
     /// Advance every live run with how its shell is now; returns what happened, for `record`. Whichever window's poll this
@@ -208,12 +200,28 @@ pub fn init(app: &AppHandle) -> Shared {
         std::fs::create_dir_all(dir).map_err(err)?;
         let conn = store::open(&Path::new(dir).join("forum.sqlite"))?;
         store::sweep(&conn, now_ms())?;
+        import_all(&conn);
         Ok(conn)
     });
     if let Err(e) = &conn {
         eprintln!("forum: {e}");
     }
     Arc::new(Forum::new(conn, dir.unwrap_or_default()))
+}
+
+/// Move every repo's tasks and review comments still in the old tables into its `.pretorium`, once each.
+fn import_all(conn: &Connection) {
+    let repos: Vec<String> = conn
+        .prepare("SELECT repo FROM tasks UNION SELECT repo FROM comments")
+        .and_then(|mut q| q.query_map([], |r| r.get(0)).and_then(|rows| rows.collect()))
+        .unwrap_or_default();
+    for repo in repos {
+        match local::import(conn, Path::new(&repo), now_ms()) {
+            Ok(0) => {}
+            Ok(n) => eprintln!("forum: moved {n} tasks and comments of {repo} into .pretorium"),
+            Err(e) => eprintln!("forum: couldn't move {repo}'s tasks into .pretorium: {e}"),
+        }
+    }
 }
 
 /// `pty_status`'s poll: move the live runs along, and write down what happened off the main path.
@@ -246,23 +254,30 @@ async fn change<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&Shared) -> Re
 
 #[tauri::command]
 pub async fn task_list(app: AppHandle, repo: String) -> Res<Vec<store::Task>> {
-    with(app, move |f| f.db(|c| store::task_list(c, &repo))).await
+    with(app, move |_| Ok(local::task_list(Path::new(&repo)))).await
+}
+
+/// The repo's local pull requests (`.pretorium/pulls`), newest first.
+#[tauri::command]
+pub async fn pull_list(app: AppHandle, repo: String) -> Res<Vec<local::Item>> {
+    with(app, move |_| Ok(local::list(Path::new(&repo), local::Kind::Pull))).await
 }
 
 #[tauri::command]
 pub async fn task_create(app: AppHandle, repo: String, title: String, body: String) -> Res<store::Task> {
-    change(app, move |f| f.db(|c| store::task_create(c, &repo, &title, &body, now_ms()))).await
+    change(app, move |_| local::task_create(Path::new(&repo), &title, &body, now_ms())).await
 }
 
 #[tauri::command]
-pub async fn task_update(app: AppHandle, id: i64, title: String, body: String) -> Res<store::Task> {
-    change(app, move |f| f.db(|c| store::task_update(c, id, &title, &body, now_ms()))).await
+pub async fn task_update(app: AppHandle, repo: String, id: i64, title: String, body: String) -> Res<store::Task> {
+    change(app, move |_| local::task_update(Path::new(&repo), id, &title, &body, now_ms())).await
 }
 
 #[tauri::command]
-pub async fn task_set_state(app: AppHandle, id: i64, state: String) -> Res<store::Task> {
-    change(app, move |f| f.db(|c| store::task_set_state(c, id, &state, now_ms()))).await
+pub async fn task_set_state(app: AppHandle, repo: String, id: i64, state: String) -> Res<store::Task> {
+    change(app, move |_| local::task_set_state(Path::new(&repo), id, &state, now_ms())).await
 }
+
 
 /// A worktree of its own for an agent started outside the Forum (see gitops::agent_worktree): {path, branch}.
 #[tauri::command]
@@ -305,34 +320,34 @@ pub struct AddComment {
 }
 
 impl AddComment {
-    pub fn new(&self) -> store::NewComment<'_> {
-        store::NewComment { repo: &self.repo, branch: &self.branch, path: &self.path, line: self.line, line_text: self.line_text.as_deref(), tip_sha: &self.tip_sha, body: &self.body }
+    pub fn new(&self) -> local::NewComment<'_> {
+        local::NewComment { branch: &self.branch, path: &self.path, line: self.line, line_text: self.line_text.as_deref(), tip_sha: &self.tip_sha, body: &self.body }
     }
 }
 
 #[tauri::command]
 pub async fn comment_list(app: AppHandle, repo: String, branch: String) -> Res<Vec<store::Comment>> {
-    with(app, move |f| f.db(|c| store::comment_list(c, &repo, &branch))).await
+    with(app, move |_| Ok(local::comment_list(Path::new(&repo), &branch))).await
 }
 
 #[tauri::command]
 pub async fn comment_add(app: AppHandle, comment: AddComment) -> Res<store::Comment> {
-    change(app, move |f| f.db(|c| store::comment_add(c, &comment.new(), now_ms()))).await
+    change(app, move |_| local::comment_add(Path::new(&comment.repo), &comment.new(), now_ms())).await
 }
 
 #[tauri::command]
-pub async fn comment_delete(app: AppHandle, id: i64) -> Res<()> {
-    change(app, move |f| f.db(|c| store::comment_delete(c, id))).await
+pub async fn comment_delete(app: AppHandle, repo: String, id: i64) -> Res<()> {
+    change(app, move |_| local::comment_mark(Path::new(&repo), &[id], "delete", now_ms())).await
 }
 
 #[tauri::command]
-pub async fn comment_resolve(app: AppHandle, id: i64) -> Res<()> {
-    change(app, move |f| f.db(|c| store::comment_resolve(c, id, now_ms()))).await
+pub async fn comment_resolve(app: AppHandle, repo: String, id: i64) -> Res<()> {
+    change(app, move |_| local::comment_mark(Path::new(&repo), &[id], "resolve", now_ms())).await
 }
 
 #[tauri::command]
-pub async fn comment_mark_sent(app: AppHandle, ids: Vec<i64>) -> Res<()> {
-    change(app, move |f| f.db(|c| store::comment_mark_sent(c, &ids, now_ms()))).await
+pub async fn comment_mark_sent(app: AppHandle, repo: String, ids: Vec<i64>) -> Res<()> {
+    change(app, move |_| local::comment_mark(Path::new(&repo), &ids, "sent", now_ms())).await
 }
 
 #[tauri::command]
@@ -425,7 +440,7 @@ pub(super) mod tests {
             Fixture { forum: Arc::new(Forum::new(Ok(conn), dir.join("data"))), repo: repo.to_str().unwrap().to_string(), dir }
         }
         pub(super) fn task(&self, title: &str) -> store::Task {
-            self.forum.db(|c| store::task_create(c, &self.repo, title, "", 1)).unwrap()
+            local::task_create(Path::new(&self.repo), title, "", 1).unwrap()
         }
         pub(super) fn start(&self, id: i64, shell: &str) -> Res<Started> {
             self.forum.start_run(StartRun { task_id: Some(id), branch: None, repo: self.repo.clone(), base: "main".into(), agent: "claude".into(), shell_id: shell.into(), prompt: "Do it".into() }, 5)
@@ -474,7 +489,7 @@ pub(super) mod tests {
         std::fs::create_dir_all(&path).unwrap();
         assert!(f.start(t.id, "one").is_err());
         assert!(f.forum.db(|c| store::run_list(c, &f.repo)).unwrap().is_empty());
-        assert_eq!(f.forum.db(|c| store::task_get(c, t.id)).unwrap().branch, None);
+        assert_eq!(local::task_get(Path::new(&f.repo), t.id).unwrap().branch, None);
         let _ = std::fs::remove_dir_all(&path);
     }
 
@@ -482,7 +497,7 @@ pub(super) mod tests {
     fn only_open_tasks_run_and_shell_ids_cant_name_other_folders() {
         let f = Fixture::new("refuse");
         let t = f.task("Closed");
-        f.forum.db(|c| store::task_set_state(c, t.id, "dropped", 2)).unwrap();
+        local::task_set_state(Path::new(&f.repo), t.id, "dropped", 2).unwrap();
         assert!(f.start(t.id, "one").unwrap_err().contains("dropped"));
         let open = f.task("Open");
         assert!(f.start(open.id, "../../evil").unwrap_err().contains("Bad shell id"));
@@ -539,7 +554,7 @@ pub(super) mod tests {
         assert!(f.forum.merge_review(&merge_req(&f, &s.run.branch, tip.clone()), 9).unwrap_err().contains("still running"));
         let sha = f.forum.merge_review(&MergeReview { allow_live: true, ..merge_req(&f, &s.run.branch, tip) }, 9).unwrap();
 
-        let task = f.forum.db(|c| store::task_get(c, t.id)).unwrap();
+        let task = local::task_get(Path::new(&f.repo), t.id).unwrap();
         assert_eq!((task.state.as_str(), task.merged_sha.as_deref()), ("done", Some(sha.as_str())));
         assert!(Path::new(&f.repo).join("done.txt").exists());
 
@@ -548,7 +563,7 @@ pub(super) mod tests {
         assert!(!Path::new(&s.run.worktree).exists());
         assert!(!gitops::branch_exists(&f.repo, &s.run.branch));
         assert!(!prompt.exists());
-        let task = f.forum.db(|c| store::task_get(c, t.id)).unwrap();
+        let task = local::task_get(Path::new(&f.repo), t.id).unwrap();
         assert_eq!((task.branch, task.worktree, task.merged_sha.as_deref()), (None, None, Some(sha.as_str())));
         let run = f.forum.db(|c| store::run_list(c, &f.repo)).unwrap().remove(0);
         assert_eq!(run.end_reason.as_deref(), Some("cleaned_up"));
@@ -563,7 +578,7 @@ pub(super) mod tests {
         commit_in(&s.run.worktree, "done.txt");
         let req = MergeReview { expected_tip: "0000000".into(), allow_live: true, ..merge_req(&f, &s.run.branch, String::new()) };
         assert!(f.forum.merge_review(&req, 9).is_err());
-        let task = f.forum.db(|c| store::task_get(c, t.id)).unwrap();
+        let task = local::task_get(Path::new(&f.repo), t.id).unwrap();
         assert_eq!((task.state.as_str(), task.merged_sha), ("open", None));
     }
 

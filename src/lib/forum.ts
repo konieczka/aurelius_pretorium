@@ -35,6 +35,9 @@ export type Task = {
   updatedAt: number;
 };
 
+/** A local pull request, as `.pretorium/pulls` has it (gh's field names). */
+export type LocalPull = { number: number; title: string; state: "open" | "closed" | "merged"; headRefName?: string; baseRefName?: string; isDraft?: boolean; issue?: number; github?: number };
+
 /** An agent's stint at some work, as the backend's store has it. */
 export type Run = {
   id: number;

@@ -83,7 +83,7 @@ pub struct Args {
 /// Flags that take a value, for every command (a flag means one thing everywhere).
 const VALUED: &[&str] = &[
     "repo", "agents", "only", "agent", "title", "body", "body-file", "label", "add-label", "remove-label", "state", "search", "limit",
-    "reason", "comment", "name", "base", "head", "issue", "path", "line", "branch", "json-fields",
+    "reason", "comment", "name", "base", "head", "issue", "path", "line", "branch",
 ];
 
 impl Args {

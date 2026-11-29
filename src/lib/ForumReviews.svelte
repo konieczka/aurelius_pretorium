@@ -13,6 +13,8 @@
     const live = data.runs.find((x) => x.branch === r.branch && !x.endedAt);
     return reviewStatus(live, live && shells.all[live.shellId], data.conflicted.has(r.branch));
   };
+  // Its pull request in .pretorium, if it has one: the open one, else the latest
+  const pullOf = (r: Review) => data.pulls.find((p) => p.headRefName === r.branch && p.state === "open") ?? data.pulls.find((p) => p.headRefName === r.branch);
   const checksOf = (r: Review) => checksSummary(checkRows(data.configured, data.checks.filter((c) => c.branch === r.branch), r.tip, r.dirty));
 </script>
 
@@ -24,13 +26,15 @@
       {@const size = data.sizes[r.branch]}
       {@const status = statusOf(r)}
       {@const checks = checksOf(r)}
+      {@const pull = pullOf(r)}
       <li data-branch={r.branch}>
         <button type="button" onclick={() => openReview(r.branch)}>
           <span class="glyph"><GitPullRequest size={15} strokeWidth={1.5} /></span>
           <span class="main">
-            <b>{r.task?.title ?? r.subject}</b>
+            <b>{#if pull}<span class="num">L-{pull.number}</span> {/if}{pull?.title ?? r.task?.title ?? r.subject}</b>
             <span class="meta">
               <span class="branch">{r.branch}</span>
+              {#if pull?.github}<span>published as #{pull.github}</span>{:else if pull?.isDraft}<span>draft</span>{/if}
               {#if r.worktree}<span class="at" title={r.worktree}><FolderGit2 size={12} strokeWidth={1.5} />{base(r.worktree)}</span>{/if}
               <span>{fmtSpan(Math.max(0, Date.now() - r.time * 1000))} ago</span>
             </span>
@@ -97,6 +101,10 @@
     gap: 10px;
     color: var(--muted-foreground);
     font-size: 12px;
+  }
+  .num {
+    color: var(--muted-foreground);
+    font-weight: 400;
   }
   .branch {
     font-family: var(--font-mono, monospace);
