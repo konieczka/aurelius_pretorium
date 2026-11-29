@@ -66,6 +66,12 @@ impl Work {
     }
 }
 
+/// Whether the agent (its processes) has a command running for its work, a dev server or a background task, rather
+/// than only its own helpers: ending the agent would end that too.
+pub fn runs_commands(agents: &[u32]) -> bool {
+    agents.iter().flat_map(|&p| children(p)).any(|c| !agents.contains(&c) && !helper(&args_of(c)))
+}
+
 /// What an agent starts for itself rather than for its work, where it was launched whatever it works on now: Claude
 /// Code keeps the Mac awake with a fresh `caffeinate` every few minutes, and agents (re)start their MCP servers.
 /// Neither they nor what they run say where the agent is.
@@ -247,6 +253,21 @@ mod tests {
         job.wait().unwrap();
         assert_eq!(found, vec![(pg, "/bin/sleep 5".to_string())]);
         assert!(group(i32::MAX).is_empty(), "no such group");
+    }
+
+    #[test]
+    fn tells_an_agent_running_a_command_from_one_with_only_helpers() {
+        let agent = |script: &str| std::process::Command::new("/bin/sh").args(["-c", script]).spawn().unwrap();
+        let helped = agent("caffeinate -t 3 & wait");
+        let working = agent("sleep 3 & wait");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (h, w) = (runs_commands(&[helped.id()]), runs_commands(&[working.id()]));
+        for mut a in [helped, working] {
+            let _ = a.kill();
+            a.wait().unwrap();
+        }
+        assert!(!h, "a helper alone isn't work");
+        assert!(w, "a command is");
     }
 
     #[test]

@@ -71,6 +71,10 @@ struct Ptys {
 /// How often to look up the agents' sessions: it reads their files and runs a process or two, and every window polls.
 const SURVEY: std::time::Duration = std::time::Duration::from_secs(4);
 
+/// An agent idle this long with no window showing it is ended, and resumed in its session when its tab is next shown
+/// (pty_open spawns, relaunchCommand types the resume): each holds hundreds of MB, more with its MCP servers.
+const HIBERNATE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
 type Res<T> = Result<T, String>;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -345,6 +349,19 @@ fn pty_resize(ptys: State<Ptys>, id: String, cols: u16, rows: u16) -> Res<()> {
         .map_err(err)
 }
 
+/// Stop sending the tab's output to window view `chan`, let go while its shell runs on: output meanwhile is kept for
+/// the replay when a view attaches again. Only that view's channel: another window may have attached since.
+#[tauri::command]
+fn pty_detach(ptys: State<Ptys>, id: String, chan: u32) {
+    if let Some(s) = ptys.sessions.lock().unwrap().get(&id) {
+        let mut o = s.out.lock().unwrap();
+        if o.chan.as_ref().is_some_and(|c| c.id() == chan) {
+            o.chan = None; // dropping it ends the page's side of it too
+            o.pending.clear();
+        }
+    }
+}
+
 #[tauri::command]
 fn pty_kill(ptys: State<Ptys>, id: String) {
     ptys.resumes.forget(&id); // the tab is closed (quitting doesn't come through here)
@@ -479,6 +496,7 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
     let mut shells = HashMap::new();
     let mut cues = Vec::new();
     let mut looks = Vec::new();
+    let mut idle = Vec::new(); // agents to hibernate (HIBERNATE)
     for (id, s) in ptys.sessions.lock().unwrap().iter_mut() {
         if seen.contains(id) {
             s.watch.seen(now);
@@ -536,6 +554,19 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
         if let Some(cue) = s.watch.cue.take() {
             cues.push(Cued { id: id.clone(), cue });
         }
+        // Not shown anywhere, not working (nor typed into: a draft at its prompt), not waiting on you, nothing unread,
+        // and it can be resumed. Not its output going quiet: a status line may redraw for ever. Commands it has running
+        // (a dev server, a background task) would die with it: then it stays. Checked last: it reads processes.
+        if o.chan.is_none()
+            && !busy
+            && asking.is_none()
+            && !s.watch.attention
+            && now.saturating_duration_since(s.watch.changed) >= HIBERNATE
+            && o.input.is_none_or(|t| now.saturating_duration_since(t) >= HIBERNATE)
+            && agents.get(id).is_some_and(|(a, pids)| ptys.resumes.get(id).is_some_and(|r| r.agent == *a) && !workdir::runs_commands(pids))
+        {
+            idle.push(id.clone());
+        }
         shells.insert(id.clone(), Shell {
             agent: agent.map(String::from),
             quiet,
@@ -550,6 +581,17 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
             about: approval.and_then(|a| a.about),
             job: if agent.is_none() { commands.get(id).cloned() } else { None },
         });
+    }
+    if !idle.is_empty() {
+        let mut live = ptys.sessions.lock().unwrap();
+        for id in idle {
+            // A window may have attached since. Not pty_kill: the session it's in is kept, to resume.
+            if live.get(&id).is_some_and(|s| s.out.lock().unwrap().chan.is_none()) {
+                shells.remove(&id);
+                let s = live.remove(&id).unwrap();
+                std::thread::spawn(move || hang_up(s));
+            }
+        }
     }
     let due = !looks.is_empty() && {
         let mut at = ptys.surveyed.lock().unwrap();
@@ -1493,7 +1535,7 @@ pub fn run() {
         .manage(db::Dbs::default())
         .manage(forum::github::Gh::default())
         .invoke_handler(tauri::generate_handler![
-            follow_cursor, mouse_down, pty_open, pty_write, pty_answer, pty_resize, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, activity::activity_record, activity::activity_ping, activity::activity_focus, activity::activity_stats, activity::activity_clear, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, cli::doctor::pretorium_doctor, cli::doctor::pretorium_fix, cli::doctor::pretorium_skill_updated, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
+            follow_cursor, mouse_down, pty_open, pty_write, pty_answer, pty_resize, pty_detach, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, activity::activity_record, activity::activity_ping, activity::activity_focus, activity::activity_stats, activity::activity_clear, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, stats::project_stats, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, cli::doctor::pretorium_doctor, cli::doctor::pretorium_fix, cli::doctor::pretorium_skill_updated, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
             web::web_show, web::web_hide, web::web_close, web::web_hide_all, web::web_navigate, web::web_go, web::web_reload, web::web_stop, web::web_focus, web::web_focused, web::web_sign_out_shared,
             logins::web_login_answer, logins::web_login_fill, logins::web_login_forget,
             forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set, forum::pull_list, forum::forum_stamp, forum::github::gh_forum, forum::github::gh

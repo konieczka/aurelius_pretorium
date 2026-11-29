@@ -44,11 +44,17 @@
 
   // Terminals outlive their component so moving a tab or re-splitting never kills the shell.
   // The shell itself lives in the backend under the tab id and outlives this window too (reload, workspace moved).
-  type Entry = { term: Terminal; fit: FitAddon; host: HTMLDivElement; ready: boolean; themeReports: boolean; send: (data: string) => void };
+  type Entry = { term: Terminal; fit: FitAddon; host: HTMLDivElement; chan: Channel<ArrayBuffer>; ready: boolean; send: (data: string) => void };
   const entries = new Map<string, Entry>();
   // Where a terminal is mounted, latest last: the War Table's side terminal borrows one a hidden pane still holds,
   // and hands it back when it lets go
   const mounts = new Map<string, HTMLElement[]>();
+  // A view out of sight this long is let go (its xterm, WebGL context, and the output sent to it), the shell kept:
+  // showing it again replays the backend's recent output. WebKit keeps only ~16 WebGL contexts live.
+  const RELEASE_MS = 5 * 60_000;
+  const releasing = new Map<string, ReturnType<typeof setTimeout>>();
+  // Shells whose program turned theme reports on (mode 2031): outlives the view, as the shell does.
+  const reports = new Set<string>();
 
   // Mode 2031 (contour's dark/light reports): agents like Claude Code pick their colours from it, and follow it when the
   // app's theme changes. xterm.js has no support for it, so a running agent kept the colours of the theme it started in.
@@ -70,15 +76,20 @@
     });
     $effect(() => {
       const report = themeReport();
-      for (const e of entries.values()) if (e.themeReports) e.send(report);
+      // Views let go get it when shown again (create): no view, nothing to answer the colour query that follows.
+      for (const [id, e] of entries) if (reports.has(id)) e.send(report);
     });
   });
 
   /** Drop the tab's terminal view; `kill` also ends its shell (else it keeps running for another window to attach). */
   export function disposeTerm(tabId: string, kill = true) {
-    if (kill) invoke("pty_kill", { id: tabId });
+    clearTimeout(releasing.get(tabId));
+    releasing.delete(tabId);
+    if (kill) invoke("pty_kill", { id: tabId }), reports.delete(tabId);
     const e = entries.get(tabId);
     if (!e) return;
+    e.chan.onmessage = () => {};
+    if (!kill) invoke("pty_detach", { id: tabId, chan: e.chan.id }).catch(() => {});
     e.term.dispose();
     e.host.remove();
     entries.delete(tabId);
@@ -186,17 +197,19 @@
     term.attachCustomKeyEventHandler((e) => !e.metaKey);
     fit.fit();
 
-    const e: Entry = { term, fit, host, ready: false, themeReports: false, send: () => {} };
     const onData = new Channel<ArrayBuffer>();
     onData.onmessage = (buf) => {
       if (buf.byteLength) term.write(new Uint8Array(buf));
       else term.write("\r\n\x1b[2m[process exited]\x1b[0m\r\n");
     };
+    const e: Entry = { term, fit, host, chan: onData, ready: false, send: () => {} };
     const id = tabId;
     // `dark` picks Grok's theme: it's the one agent that doesn't take it from the terminal.
     invoke<boolean>("pty_open", { id, cwd, cols: term.cols, rows: term.rows, dark: theme.dark, onData })
       .then(async (spawned) => {
         e.ready = true;
+        if (spawned) reports.delete(id);
+        else if (reports.has(id)) e.send(themeReport()); // the theme may have changed while no view was attached
         // A fresh shell for a tab that had an agent running: start it again.
         const t = L.findTab(app.board, id) ?? own; // or a tab of another workspace, opened beside the War Table
         const agent = spawned && !pending.has(id) && t && (await relaunchCommand(t));
@@ -210,12 +223,12 @@
     term.onData(e.send);
     // Handlers return false so xterm still handles the other modes in the same sequence.
     const has2031 = (params: (number | number[])[]) => params.includes(2031);
-    term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => (has2031(params) && (e.themeReports = true), false));
-    term.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => (has2031(params) && (e.themeReports = false), false));
+    term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => (has2031(params) && reports.add(id), false));
+    term.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => (has2031(params) && reports.delete(id), false));
     term.parser.registerCsiHandler({ prefix: "?", final: "n" }, (params) => params[0] === 996 && (e.send(themeReport()), true));
     // Whether it's supported (DECRQM; OpenCode asks): xterm.js would say it doesn't know the mode. 1 = on, 2 = off.
-    term.parser.registerCsiHandler({ prefix: "?", intermediates: "$", final: "p" }, (params) => params[0] === 2031 && (e.send(`\x1b[?2031;${e.themeReports ? 1 : 2}$y`), true));
-    term.parser.registerEscHandler({ final: "c" }, () => ((e.themeReports = false), false)); // `reset`, after an agent that crashed with it on
+    term.parser.registerCsiHandler({ prefix: "?", intermediates: "$", final: "p" }, (params) => params[0] === 2031 && (e.send(`\x1b[?2031;${reports.has(id) ? 1 : 2}$y`), true));
+    term.parser.registerEscHandler({ final: "c" }, () => (reports.delete(id), false)); // `reset`, after an agent that crashed with it on
     term.onResize(({ cols, rows }) => e.ready && invoke("pty_resize", { id, cols, rows }).catch(() => {}));
     // Bells and notification escapes are read by the backend (status.rs), for every shell, shown or not.
     term.onTitleChange((t) => (app.titles[tabId] = t));
@@ -232,6 +245,8 @@
   let el: HTMLDivElement;
 
   $effect(() => {
+    clearTimeout(releasing.get(tabId));
+    releasing.delete(tabId);
     const existing = entries.get(tabId);
     if (existing) el.appendChild(existing.host);
     const e = existing ?? create(tabId, untrack(() => cwd), el, untrack(() => tab)); // cwd follows `cd`: that mustn't re-run this (and grab focus)
@@ -244,7 +259,11 @@
       ro.disconnect();
       const rest = (mounts.get(tabId) ?? []).filter((m) => m !== el);
       if (rest.length) mounts.set(tabId, rest);
-      else mounts.delete(tabId);
+      else {
+        mounts.delete(tabId);
+        const id = tabId;
+        releasing.set(id, setTimeout(() => entries.get(id) === e && !mounts.has(id) && disposeTerm(id, false), RELEASE_MS));
+      }
       // Back to where it was before it was borrowed
       const back = rest.at(-1);
       if (back && e.host.parentElement === el && entries.get(tabId) === e) {
