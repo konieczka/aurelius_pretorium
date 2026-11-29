@@ -116,7 +116,8 @@
     const v = await pick(nameOf(id), [
       { label: "Rename", value: "rename" },
       { label: "Palette…", detail: own ? paletteName(own) : `Global · ${paletteName(theme.globalPalette)}`, value: "palette" },
-      ...(ws.open.length > 1 ? [{ label: "Open in New Window", value: "window" }, { label: "Close", value: "close" }] : []),
+      ...(canDetach(id) ? [{ label: "Open in New Window", value: "window" }] : []),
+      ...(ws.open.length > 1 ? [{ label: "Close", value: "close" }] : []),
       { label: "Delete…", value: "delete" },
     ]);
     if (v === "rename") editing = id;
@@ -135,7 +136,7 @@
         .filter((m) => !ws.open.includes(m.id))
         .map((m) => {
           const elsewhere = windowsOf(m.id).length > 0;
-          return { label: m.name, detail: elsewhere ? "Open in another window" : undefined, value: m.id, removable: !elsewhere && "Delete workspace" };
+          return { label: m.name, detail: elsewhere ? "Also open in another window: opens a board it doesn't show" : undefined, value: m.id, removable: !elsewhere && "Delete workspace" };
         }),
     ], deleteWorkspace);
     if (v === "\0new") pickFolder();
