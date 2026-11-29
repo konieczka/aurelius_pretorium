@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { board, insertAfter, migrate, minimize, movePath, place, readBoard, remove, restore, swap, visible, type Tab } from "./layout";
+import { board, insertAfter, insertAt, layoutTree, leaves, migrate, minimize, movePath, place, readBoard, remove, replace, restore, swap, treeOf, visible, type Tab } from "./layout";
 
 const t = (id: string): Tab => ({ id, kind: "term", cwd: "/w" });
 const ids = (tabs: Tab[]) => tabs.map((x) => x.id);
@@ -98,4 +98,91 @@ test("a stored board is read back defensively", () => {
   expect(Object.keys(b.sizes)).toEqual(["cols:2"]);
   expect(readBoard({ items: [{ id: "x", kind: "term" }] })).toBeNull();
   expect(readBoard(null)).toBeNull();
+});
+
+test("a tree from each preset looks like it", () => {
+  const b = board([t("a"), t("b"), t("c")]);
+  b.preset = "cols";
+  expect(treeOf(b, ["a", "b", "c"])).toEqual({ dir: "row", kids: ["a", "b", "c"], fr: [1, 1, 1] });
+  b.preset = "main";
+  b.sizes["main:3"] = { cols: [2, 1], rows: [1, 1] };
+  expect(treeOf(b, ["a", "b", "c"])).toEqual({ dir: "row", kids: ["a", { dir: "col", kids: ["b", "c"], fr: [1, 1] }], fr: [2, 1] });
+  b.preset = "grid"; // 3 in a 2×2 grid: the last one takes the whole second row
+  expect(treeOf(b, ["a", "b", "c"])).toEqual({ dir: "col", kids: [{ dir: "row", kids: ["a", "b"], fr: [1, 1] }, "c"], fr: [1, 1] });
+  expect(treeOf(b, ["a"])).toBe("a");
+  expect(treeOf(b, [])).toBeUndefined();
+});
+
+test("the edge + splits the pane it points at, or adds along the whole side at the rim", () => {
+  const b = board([t("a"), t("b")]); // auto: side by side
+  insertAt(b, t("x"), { id: "b", side: "bottom" }, "a");
+  expect(b.preset).toBe("custom");
+  expect(b.tree).toEqual({ dir: "row", kids: ["a", { dir: "col", kids: ["b", "x"], fr: [1, 1] }], fr: [1, 1] });
+  expect(ids(b.items)).toEqual(["a", "b", "x"]);
+  insertAt(b, t("y"), { id: "a", side: "left" }, "a"); // same direction as its split: a sibling, halving a
+  expect(b.tree).toEqual({ dir: "row", kids: ["y", "a", { dir: "col", kids: ["b", "x"], fr: [1, 1] }], fr: [0.5, 0.5, 1] });
+  insertAt(b, t("z"), { id: "", side: "top" }, "a"); // the rim: a full-width row, a third of the height
+  expect(b.tree).toMatchObject({ dir: "col", kids: ["z", { dir: "row" }], fr: [0.5, 1] });
+  expect(ids(b.items)[0]).toBe("z");
+});
+
+test("from Focus, the others are minimized so what you see is what you split", () => {
+  const b = board([t("a"), t("b"), t("c")]);
+  b.preset = "focus";
+  insertAt(b, t("x"), { id: "b", side: "right" }, "b");
+  expect(b.tree).toEqual({ dir: "row", kids: ["b", "x"], fr: [1, 1] });
+  expect(b.hidden).toEqual(["a", "c"]);
+});
+
+test("the tree follows closing, minimizing, restoring, swapping and replacing", () => {
+  const b = board([t("a"), t("b")]);
+  insertAt(b, t("c"), { id: "b", side: "bottom" }, "a");
+  remove(b, "c"); // b's split collapses back into the row
+  expect(b.tree).toEqual({ dir: "row", kids: ["a", "b"], fr: [1, 1] });
+  minimize(b, "a");
+  expect(b.tree).toBe("b");
+  restore(b, "a"); // left of b again: it comes before b in order
+  expect(b.tree).toEqual({ dir: "row", kids: ["a", "b"], fr: [1, 1] });
+  swap(b, "a", "b");
+  expect(leaves(b.tree)).toEqual(["b", "a"]);
+  replace(b, "a", t("v"));
+  expect(leaves(b.tree)).toEqual(["b", "v"]);
+  insertAfter(b, t("n"), "b"); // ⌘T and friends: right of the focused one
+  expect(leaves(b.tree)).toEqual(["b", "n", "v"]);
+  remove(b, "b"), remove(b, "n"), remove(b, "v");
+  expect(b.tree).toBeUndefined();
+  insertAfter(b, t("w")); // an emptied Custom board still takes new panes
+  expect(b.tree).toBe("w");
+});
+
+test("same-direction splits merge when one in between goes", () => {
+  const b = board([t("a"), t("b")]);
+  insertAt(b, t("c"), { id: "b", side: "bottom" }, "a"); // row[a, col[b, c]]
+  insertAt(b, t("d"), { id: "c", side: "right" }, "a"); // row[a, col[b, row[c, d]]]
+  remove(b, "b"); // col collapses to row[c, d], which merges into the outer row
+  expect(b.tree).toEqual({ dir: "row", kids: ["a", "c", "d"], fr: [1, 0.5, 0.5] });
+});
+
+test("tree layout: px rects with gaps, and the dividers between", () => {
+  const { rects, dividers } = layoutTree({ dir: "row", kids: ["a", { dir: "col", kids: ["b", "c"], fr: [1, 3] }], fr: [3, 1] }, 408, 208, 8);
+  expect(rects.a).toEqual({ x: 0, y: 0, w: 300, h: 208 });
+  expect(rects.b).toEqual({ x: 308, y: 0, w: 100, h: 50 });
+  expect(rects.c).toEqual({ x: 308, y: 58, w: 100, h: 150 });
+  expect(dividers.map(({ k, dir, x, y, len, px }) => ({ k, dir, x, y, len, px }))).toEqual([
+    { k: 1, dir: "row", x: 300, y: 0, len: 208, px: 100 },
+    { k: 1, dir: "col", x: 308, y: 50, len: 100, px: 50 },
+  ]);
+});
+
+test("a stored tree is checked and fitted to the tabs", () => {
+  const tabs = [t("a"), t("b"), t("c")];
+  const ok = readBoard({ items: tabs, hidden: ["c"], preset: "custom", sizes: {}, tree: { dir: "row", kids: ["a", "gone"], fr: [1, 1] } })!;
+  expect(ok.preset).toBe("custom");
+  expect(ok.tree).toEqual({ dir: "row", kids: ["a", "b"], fr: [1, 1] }); // gone dropped, b attached, c minimized
+  const bad = readBoard({ items: tabs, hidden: [], preset: "custom", sizes: {}, tree: { dir: "row", kids: ["a"], fr: [-1] } })!;
+  expect(bad.preset).toBe("auto");
+  expect(bad.tree).toBeUndefined();
+  const dup = readBoard({ items: tabs, hidden: [], preset: "custom", sizes: {}, tree: { dir: "row", kids: ["a", "a"], fr: [1, 1] } })!;
+  expect(dup.preset).toBe("auto");
+  expect(readBoard({ items: tabs, hidden: [], preset: "grid", sizes: {} })!.tree).toBeUndefined(); // boards from before
 });

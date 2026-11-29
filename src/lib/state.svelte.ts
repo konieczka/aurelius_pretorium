@@ -200,8 +200,10 @@ export function toggleFleet() {
   if (!app.sidebarOpen) toggleSidebar();
 }
 
-/** Lay the panes out with `preset` (Main + stack: the focused one becomes the main one). */
+/** Lay the panes out with `preset` (Main + stack: the focused one becomes the main one). Custom: as last placed, or
+ * if never, as they are now. */
 export function setPreset(preset: L.Preset) {
+  if (preset === "custom" && app.board.tree === undefined) app.board.tree = L.treeOf(app.board, onScreen().map((t) => t.id));
   app.board.preset = preset;
   if (preset !== "main") return;
   const i = app.board.items.findIndex((t) => t.id === app.focused);
@@ -233,25 +235,26 @@ export function openWorkspace(path: string) {
   fixFocus();
 }
 
-/** Put `t` in a pane of its own after the focused one (or after `after`), and focus it. */
-function add(t: L.Tab, after = app.focused) {
+/** Put `t` in a pane of its own after the focused one (or after `after`), or at `spot` (the edge +), and focus it. */
+function add(t: L.Tab, after = app.focused, spot?: L.Spot) {
   closeViews();
-  L.insertAfter(app.board, t, after);
+  if (spot) L.insertAt(app.board, t, spot, app.focused);
+  else L.insertAfter(app.board, t, after);
   app.focused = t.id;
 }
 
-/** A terminal after the focused pane: in `cwd`, else where Source Control is (the focused pane's repo). */
-export const newTerminal = (cwd = scopeDir()) => add({ id: L.uid(), kind: "term", cwd });
+/** A terminal after the focused pane (or at `spot`): in `cwd`, else where Source Control is (the focused pane's repo). */
+export const newTerminal = (cwd = scopeDir(), spot?: L.Spot) => add({ id: L.uid(), kind: "term", cwd }, undefined, spot);
 
 /** Untitled editor (path ""); ⌘S asks where to save it. */
-export const newNote = () => add({ id: L.uid(), kind: "file", path: "" });
+export const newNote = (spot?: L.Spot) => add({ id: L.uid(), kind: "file", path: "" }, undefined, spot);
 
 /** Browser pane after the focused one, or after `after`. No `url`: its address bar waits for one.
  * One opened from another (a link to a new window) shares its project: a sign-in popup must see its cookies. */
-export function openBrowser(url = "", after?: string) {
+export function openBrowser(url = "", after?: string, spot?: L.Spot) {
   const from = after ? L.findTab(app.board, after) : undefined;
   const t: L.Tab = { id: L.uid(), kind: "web", url, ...(from?.kind === "web" && from.project !== undefined ? { project: from.project } : {}) };
-  add(t, from ? after : app.focused);
+  add(t, from ? after : app.focused, spot);
   if (!url) setTimeout(() => focusAddress(t.id)); // once it's mounted
 }
 
@@ -270,11 +273,11 @@ export function openDb(target: L.DbTarget, name: string) {
   add({ id: L.uid(), kind: "db", name, target });
 }
 
-/** New terminal that runs `command` once its shell starts, after the focused pane. Returns its id. */
-export function runInTerminal(cwd: string, command: string) {
+/** New terminal that runs `command` once its shell starts, after the focused pane (or at `spot`). Returns its id. */
+export function runInTerminal(cwd: string, command: string, spot?: L.Spot) {
   const t: L.Tab = { id: L.uid(), kind: "term", cwd };
   queueInput(t.id, command + "\r");
-  add(t);
+  add(t, undefined, spot);
   return t.id;
 }
 
@@ -286,8 +289,7 @@ function view(t: L.Tab, after = app.focused) {
   const v = on.find((x) => x.id === app.focused && viewing(x)) ?? on.findLast(viewing);
   if (!v) return add(t, after);
   closeViews();
-  const i = app.board.items.indexOf(v);
-  app.board.items[i] = t;
+  L.replace(app.board, v.id, t);
   dispose(v);
   app.focused = t.id;
 }

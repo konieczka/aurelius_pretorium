@@ -3,7 +3,7 @@
   import { ArrowDown, ArrowUp, ChevronsDownUp, Crosshair, Eye, EyeOff, FilePlus, Files, GitBranch, FolderOpen, FolderPlus, FolderRoot, RefreshCw, Rows2, Server, Columns2, UnfoldHorizontal } from "@lucide/svelte";
   import { zoom } from "$lib/zoom";
   import Board from "$lib/Board.svelte";
-  import CreateButton, { made, quickAgent } from "$lib/CreateButton.svelte";
+  import { made, quickAgent } from "$lib/CreateButton.svelte";
   import QuickPick, { pick } from "$lib/QuickPick.svelte";
   import Toast from "$lib/Toast.svelte";
   import Notices from "$lib/Notices.svelte";
@@ -144,8 +144,8 @@
       k === "w" && war.open ? closeWar :
       k === "w" && forum.open ? closeForum :
       k === "s" && agents.open ? saveAgentFile :
-      // ⌥⌘1…5: layout presets (by key position: ⌥ turns the digits into other characters)
-      e.altKey && /^Digit[1-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1]) :
+      // ⌥⌘0…5: Custom, then the layout presets (by key position: ⌥ turns the digits into other characters)
+      e.altKey && /^Digit[0-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1] ?? "custom") :
       k === "t" && e.shiftKey ? () => openBrowser() :
       k === "t" ? newTerminal :
       // Elsewhere ⌘L, ⌘[ and ⌘] are the editor's (select line, indent)
@@ -265,7 +265,7 @@
       </div>
     </aside>
     <!-- The Usage, Skills, MCP, Agents, Settings and War Table views stand in for the panes; they stay mounted (terminals keep running) -->
-    <main class:away={usage.open || skills.open || mcp.open || agents.open || settings.open || war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /><CreateButton /></main>
+    <main class:away={usage.open || skills.open || mcp.open || agents.open || settings.open || war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /></main>
     {#if usage.open}<Usage />{:else if skills.open}<Skills />{:else if mcp.open}<Mcp />{:else if agents.open}<AgentSettings />{:else if settings.open}<Settings />{:else if war.open}<WarTable />{:else if forum.open}<Forum />{/if}
     </div>
   <QuickPick />
