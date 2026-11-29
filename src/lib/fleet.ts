@@ -10,6 +10,7 @@ export const STATUSES: Status[] = ["attention", "busy", "idle", "asleep"];
 export type Row = {
   id: string; // tab id = shell id
   ws: string | null; // null: a shell no layout has (its tab was lost)
+  board: string | null; // the board of `ws` its tab is on
   tab: (Tab & { kind: "term" }) | null;
   agent: string;
   status: Status;
@@ -35,20 +36,21 @@ export function cleanTitle(t: string, cwd = "", agent = "") {
   return c;
 }
 
-export function fleetRows(workspaces: { id: string; tabs: Tab[] }[], shells: Record<string, Shell>): Row[] {
+/** `boards`: every board's tabs, with its workspace `id` (boardTabs). */
+export function fleetRows(boards: { id: string; board: string; tabs: Tab[] }[], shells: Record<string, Shell>): Row[] {
   const rows: Row[] = [];
   const placed = new Set<string>();
-  for (const w of workspaces)
+  for (const w of boards)
     for (const t of w.tabs) {
       if (t.kind !== "term" || placed.has(t.id)) continue;
       placed.add(t.id);
       const s = shells[t.id];
       const agent = s ? s.agent : t.agent;
       if (!agent) continue;
-      rows.push({ id: t.id, ws: w.id, tab: t, agent, status: s ? statusOf(s) : "asleep", asking: s?.asking ?? null, label: t.name || cleanTitle(s?.title ?? "", s?.cwd || t.cwd, agent), doing: s?.doing ?? null, about: s?.about ?? null, cwd: s?.cwd || t.cwd, since: s ? s.since : null });
+      rows.push({ id: t.id, ws: w.id, board: w.board, tab: t, agent, status: s ? statusOf(s) : "asleep", asking: s?.asking ?? null, label: t.name || cleanTitle(s?.title ?? "", s?.cwd || t.cwd, agent), doing: s?.doing ?? null, about: s?.about ?? null, cwd: s?.cwd || t.cwd, since: s ? s.since : null });
     }
   for (const [id, s] of Object.entries(shells))
-    if (s.agent && !placed.has(id)) rows.push({ id, ws: null, tab: null, agent: s.agent, status: statusOf(s), asking: s.asking, label: cleanTitle(s.title, s.cwd, s.agent), doing: s.doing, about: s.about, cwd: s.cwd, since: s.since });
+    if (s.agent && !placed.has(id)) rows.push({ id, ws: null, board: null, tab: null, agent: s.agent, status: statusOf(s), asking: s.asking, label: cleanTitle(s.title, s.cwd, s.agent), doing: s.doing, about: s.about, cwd: s.cwd, since: s.since });
   // Most urgent first; within a status, the latest change first (asleep ones keep workspace order).
   const rank = (r: Row) => STATUSES.indexOf(r.status);
   return rows.sort((a, b) => rank(a) - rank(b) || (a.since ?? Infinity) - (b.since ?? Infinity));

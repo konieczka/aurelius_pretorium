@@ -9,13 +9,13 @@
   import { providerName } from "./usageStats";
   import { app, ownerOf, refreshRepo, refreshRepoIfStale, reviewFolder } from "./state.svelte";
   import { popupMenu } from "./contextMenu";
-  import { nameOf, ownerWindow, showTab, tabsIn, ws } from "./workspaces.svelte";
+  import { boardTabs, boardWindow, placeOfTab, showTab, windowNumber, ws } from "./workspaces.svelte";
 
   // The sidebar's Fleet mode: every coding agent, in every workspace and window, by project.
   // Layouts are re-read on every poll (each second): other windows and moves between workspaces don't tell us.
   const rows = $derived.by(() => {
     void shells.polled;
-    return fleetRows(ws.all.map((m) => ({ id: m.id, tabs: tabsIn(m.id) })), shells.all);
+    return fleetRows(boardTabs(), shells.all);
   });
   // A project is a repo, its worktrees included; else (or until the repo is looked up) the opened folder the agent is
   // in, or its own folder.
@@ -58,9 +58,9 @@
   };
   function where(r: Row) {
     if (!r.ws) return { text: "Detached", hint: "No workspace has this terminal's tab any more; its shell is still running" };
-    const elsewhere = !ws.open.includes(r.ws) && ownerWindow(r.ws);
-    const hint = r.ws === ws.active ? "This workspace" : ws.open.includes(r.ws) ? "Open in this window" : elsewhere ? "Open in another window" : "Not open: jumping opens it here";
-    return { text: nameOf(r.ws), hint };
+    const elsewhere = r.board ? boardWindow(r.board) : "";
+    const hint = elsewhere ? `Open in Window ${windowNumber(elsewhere)}` : r.ws === ws.active ? "This workspace" : ws.open.includes(r.ws) ? "Open in this window" : "Not open: jumping opens it here";
+    return { text: placeOfTab(r.ws, r.id, r.board ?? undefined), hint };
   }
   const when = (r: Row) => (r.since === null ? "" : fmtSpan(r.since));
   const state = (r: Row) => (r.since === null ? "not started" : `${{ attention: "waiting", busy: "working", idle: "idle", asleep: "" }[r.status]} ${fmtSpan(r.since)}`);

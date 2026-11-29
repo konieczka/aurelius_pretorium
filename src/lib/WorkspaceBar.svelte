@@ -1,6 +1,6 @@
 <script lang="ts">
   import MinDock from "./MinDock.svelte";
-  import { GitPullRequest, Bell, BellOff, Brain, Flame, Gauge, Monitor, Moon, Plug, Sun, PanelLeft, PanelLeftClose, Plus, Settings, SlidersHorizontal, Swords, X } from "@lucide/svelte";
+  import { GitPullRequest, Bell, BellOff, Brain, Flame, Gauge, Monitor, Moon, Plug, Sun, PanelLeft, PanelLeftClose, Plus, ChevronDown, Settings, SlidersHorizontal, Swords, X } from "@lucide/svelte";
   import { PALETTES, setMode, theme, type Mode, type Palette } from "./theme.svelte";
   import { paletteName } from "./palette";
   import { settings, toggleSettings } from "./settingsView.svelte";
@@ -20,22 +20,76 @@
   import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
   import { zoomLevel } from "./zoom";
   import {
-    activate, closeWorkspace, deleteWorkspace, folderOf, openFolder, pickFolder, moveWorkspace, tearOut, nameOf, openHere, openInNewWindow, ownerWindow, paletteOf, renameWorkspace, setWorkspacePalette, tabsIn, ws,
+    activate, closeWorkspace, deleteWorkspace, folderOf, openFolder, pickFolder, moveWorkspace, tearOut, nameOf, openHere, openInNewWindow, workspaceWindows, paletteOf, renameWorkspace, setWorkspacePalette, tabsIn, ws,
+    boardName, boardPlace, boardsOf, canDetach, windowNumber, createBoard, deleteBoard, hasFreeBoard, moveBoard, openBoard, renameBoard, tabsOn,
   } from "./workspaces.svelte";
 
   let editing = $state(""); // workspace id being renamed
+  let editingBoard = $state(""); // board id being renamed
+
+  /** The most urgent agent state among `tabs`: "attention", "busy" or "". */
+  const rollup = (tabs: { id: string }[]) => {
+    const a = tabs.map((t) => activity[t.id]);
+    return a.includes("attention") ? "attention" : a.includes("busy") ? "busy" : "";
+  };
 
   // Background workspaces' agents: a dot on their tab while one needs you, or works. Re-read every poll: tabs move
   // between workspaces without telling us.
   const wsActivity = $derived.by(() => {
     void shells.polled;
-    return Object.fromEntries(
-      ws.open.map((id) => {
-        const a = tabsIn(id).map((t) => activity[t.id]);
-        return [id, a.includes("attention") ? "attention" : a.includes("busy") ? "busy" : ""];
-      }),
-    );
+    return Object.fromEntries(ws.open.map((id) => [id, rollup(tabsIn(id))]));
   });
+
+  // The active workspace's boards: a dot on each one not shown while an agent there needs you, or works; and the
+  // window that has it, if another one does (numbered by label, "main" being 1).
+  const boards = $derived(ws.active ? boardsOf(ws.active) : []);
+  const boardBadges = $derived.by(() => {
+    void shells.polled;
+    void ws.board[ws.active];
+    return Object.fromEntries(boards.map((b) => [b.id, { activity: rollup(tabsOn(b.id)), ...boardPlace(b.id) }]));
+  });
+  const MANY = 5; // more boards than this: only the one shown, the rest in a menu
+
+  async function addBoard() {
+    const v = await pick("New board", [
+      { label: "Empty", detail: "One terminal in the workspace folder", value: "empty" },
+      { label: "Same layout", detail: "The panes of this board again, with fresh terminals", value: "same" },
+    ]);
+    if (v === "empty" || v === "same") createBoard(ws.active, v);
+  }
+
+  async function boardMenu(board: string) {
+    const v = await pick(boardName(board), [
+      { label: "Rename", value: "rename" },
+      ...(canDetach(ws.active, board) ? [{ label: "Open in New Window", value: "window" }] : []),
+      ...(boards.length > 1 ? [{ label: "Delete…", value: "delete" }] : []),
+    ]);
+    if (v === "rename") editingBoard = board;
+    else if (v === "window") openInNewWindow(ws.active, board);
+    else if (v === "delete") removeBoard(board);
+  }
+
+  /** Delete a board: its panes go to another board, or are closed. */
+  async function removeBoard(board: string) {
+    if (!tabsOn(board).length) return deleteBoard(board);
+    const n = tabsOn(board).length;
+    const v = await pick(`Delete “${boardName(board)}”: its ${n === 1 ? "pane" : `${n} panes`}`, [
+      ...boards.filter((b) => b.id !== board).map((b) => ({ label: `Move to ${b.name}`, value: b.id })),
+      { label: n === 1 ? "Close it" : "Close them", detail: "Their terminals stop", value: "" },
+    ]);
+    if (v !== null) deleteBoard(board, v || undefined); // "": close them
+  }
+
+  async function allBoards() {
+    const v = await pick(nameOf(ws.active), boards.map((b) => ({ label: b.name, value: b.id, hint: boardPlace(b.id).text })));
+    if (v) openBoard(v);
+  }
+
+  function finishBoardRename(board: string, value: string) {
+    if (editingBoard !== board) return;
+    editingBoard = "";
+    renameBoard(board, value);
+  }
 
   // Light, dark, or following macOS: one click to the next (Settings has all three side by side).
   const modes: Record<Mode, { label: string; icon: typeof Sun }> = { light: { label: "Light", icon: Sun }, dark: { label: "Dark", icon: Moon }, system: { label: "System", icon: Monitor } };
@@ -58,7 +112,8 @@
     const v = await pick(nameOf(id), [
       { label: "Rename", value: "rename" },
       { label: "Palette…", detail: own ? paletteName(own) : `Global · ${paletteName(theme.globalPalette)}`, value: "palette" },
-      ...(ws.open.length > 1 ? [{ label: "Open in New Window", value: "window" }, { label: "Close", value: "close" }] : []),
+      ...(canDetach(id) ? [{ label: "Open in New Window", value: "window" }] : []),
+      ...(ws.open.length > 1 ? [{ label: "Close", value: "close" }] : []),
       { label: "Delete…", value: "delete" },
     ]);
     if (v === "rename") editing = id;
@@ -76,8 +131,9 @@
       ...ws.all
         .filter((m) => !ws.open.includes(m.id))
         .map((m) => {
-          const elsewhere = !!ownerWindow(m.id);
-          return { label: m.name, detail: elsewhere ? "Open in another window" : undefined, value: m.id, removable: !elsewhere && "Delete workspace" };
+          const elsewhere = workspaceWindows(m.id).length > 0;
+          const full = elsewhere && !hasFreeBoard(m.id); // every board in another window: opening it asks what to do
+          return { label: m.name, detail: full ? "Every board is open in another window" : undefined, value: m.id, removable: !elsewhere && "Delete workspace" };
         }),
     ], deleteWorkspace);
     if (v === "\0new") pickFolder();
@@ -96,7 +152,7 @@
   // title bar); then the tab tears off into its own window, which follows the cursor (Chrome-style).
   const win = getCurrentWindow();
   let bar: HTMLDivElement;
-  let press: { id: string; grabX: number; x: number; at: number; moved: boolean } | null = null;
+  let press: { id: string; board?: string; grabX: number; x: number; at: number; moved: boolean } | null = null;
   // Thresholds that keep a slightly sloppy click a click: a drag only reorders after REORDER px, and tears off only
   // once the cursor is TEAR px past the bar (above it that's past the title bar) and the tab was held HOLD ms.
   const REORDER = 6, TEAR = 48, HOLD = 150;
@@ -110,10 +166,34 @@
     watch(p);
   }
 
+  /** A board's pill: shown here on press (⌥: pulled over from the window that has it), then dragged like a tab. */
+  // A second press soon after on the same pill renames it: the pointer capture below sends dblclick to the bar instead.
+  let lastPress = { board: "", at: 0 };
+  function downBoard(e: PointerEvent, board: string) {
+    if (e.button !== 0 || editingBoard === board) return;
+    e.stopPropagation();
+    const away = !!boardBadges[board]?.owner;
+    const again = lastPress.board === board && performance.now() - lastPress.at < 400;
+    lastPress = { board, at: performance.now() };
+    if (again && !away) return void setTimeout(() => (editingBoard = board)); // after the press, which focuses the tab
+    openBoard(board, e.altKey);
+    if (away) return; // in another window: not ours to drag
+    const grabX = e.clientX - (e.currentTarget as HTMLElement).getBoundingClientRect().left;
+    const p = (press = { id: ws.active, board, grabX, x: e.clientX, at: performance.now(), moved: false });
+    bar.setPointerCapture(e.pointerId);
+    watch(p);
+  }
+
   function move(e: PointerEvent) {
     if (!press || !(press.moved ||= Math.abs(e.clientX - press.x) > REORDER)) return;
     const b = bar.getBoundingClientRect();
-    const over = document.elementFromPoint(e.clientX, b.top + b.height / 2)?.closest<HTMLElement>("[data-ws]")?.dataset.ws;
+    const at = document.elementFromPoint(e.clientX, b.top + b.height / 2);
+    if (press.board) {
+      const over = at?.closest<HTMLElement>("[data-board]")?.dataset.board;
+      if (over) moveBoard(press.id, press.board, over);
+      return;
+    }
+    const over = at?.closest<HTMLElement>("[data-ws]")?.dataset.ws;
     if (over) moveWorkspace(press.id, over);
   }
 
@@ -131,7 +211,7 @@
       if (off && performance.now() - p.at > HOLD) {
         press = null;
         // Only workspace: the window keeps its place under the cursor. Else the cursor holds the new window's (first) tab.
-        tearOut(p.id, ws.open.length === 1 ? { x: x * zoom, y: y * zoom } : { x: (6 + p.grabX) * zoom, y: (b.height / 2) * zoom });
+        tearOut(p.id, { window: { x: x * zoom, y: y * zoom }, tab: { x: (6 + p.grabX) * zoom, y: (b.height / 2) * zoom } }, p.board);
         return;
       }
       await new Promise(requestAnimationFrame);
@@ -202,6 +282,46 @@
       {:else}
         {#if id !== ws.active && paletteOf(id)}<span class="ws-dot" data-palette={paletteOf(id)} title="Palette: {paletteName(paletteOf(id)!)}" aria-hidden="true"></span>{/if}
         <span class="name">{nameOf(id)}</span>
+        {#if id !== ws.active && boardsOf(id).length > 1}<span class="sub">{boardName(ws.board[id])}</span>{/if}
+      {/if}
+      {#if id === ws.active && editing !== id}
+        <span class="boards" class:single={boards.length < 2}>
+          {#if boards.length > 1}
+            {#each boards.length > MANY ? boards.filter((b) => b.id === ws.board[id]) : boards as b (b.id)}
+              {@const info = boardBadges[b.id]}
+              {#if editingBoard === b.id}
+                <input
+                  value={b.name}
+                  use:focus
+                  onblur={(e) => finishBoardRename(b.id, e.currentTarget.value)}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter") finishBoardRename(b.id, e.currentTarget.value);
+                    else if (e.key === "Escape") editingBoard = "";
+                  }}
+                />
+              {:else}
+                <button
+                  class="bd"
+                  class:on={b.id === ws.board[id]}
+                  class:away={!!info?.owner}
+                  data-board={b.id}
+                  title={info?.owner ? `${b.name}: open in ${info.text}. Click to go there, ⌥-click to bring it here` : `${b.name}: double-click to rename, right-click for more, drag out for a new window`}
+                  onpointerdown={(e) => downBoard(e, b.id)}
+                  oncontextmenu={(e) => (e.preventDefault(), e.stopPropagation(), boardMenu(b.id))}
+                >
+                  {#if b.id !== ws.board[id] && info?.activity === "attention"}<span class="attention" title="An agent here needs your attention"></span>
+                  {:else if b.id !== ws.board[id] && info?.activity === "busy"}<span class="working" title="Agents working"></span>{/if}
+                  <span class="name">{b.name}</span>
+                  {#if info?.owner}<span class="wn">{windowNumber(info.owner)}</span>{/if}
+                </button>
+              {/if}
+            {/each}
+            {#if boards.length > MANY}
+              <button class="icon-btn bd-more" onclick={(e) => (e.stopPropagation(), allBoards())} title="All {boards.length} boards" aria-label="All boards"><ChevronDown size={12} strokeWidth={1.5} /></button>
+            {/if}
+          {/if}
+          <button class="icon-btn bd-add" onclick={(e) => (e.stopPropagation(), addBoard())} title="New board (⌥⌘N)" aria-label="New board"><Plus size={12} strokeWidth={1.5} /></button>
+        </span>
       {/if}
       {#if id !== ws.active && wsActivity[id] === "attention"}<span class="attention" title="An agent here needs your attention"></span>
       {:else if id !== ws.active && wsActivity[id] === "busy"}<span class="working" title="Agents working"></span>{/if}
@@ -524,6 +644,81 @@
     .working {
       animation: none;
     }
+  }
+  /* An inactive workspace's board, after its name */
+  .sub {
+    color: var(--faint);
+    white-space: nowrap;
+  }
+  /* The active workspace's boards: a segment inside its chip */
+  .ws.active:has(.boards:not(.single)) {
+    max-width: none;
+  }
+  .boards {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .boards:not(.single) {
+    margin-left: 2px;
+    padding-left: 6px;
+    border-left: 1px solid var(--border);
+  }
+  .bd {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 140px;
+    height: 20px;
+    padding: 0 7px;
+    border: 1px solid transparent;
+    border-radius: var(--r-chip);
+    background: none;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12px;
+    cursor: default;
+  }
+  .bd:hover {
+    background: var(--hover);
+    color: var(--foreground);
+  }
+  /* The board shown: gold, as the selection is everywhere */
+  .bd.on {
+    background: var(--gold-soft);
+    border-color: color-mix(in oklch, var(--gold) 45%, transparent);
+    color: var(--foreground);
+  }
+  /* In another window: dashed, with that window's number */
+  .bd.away {
+    border-style: dashed;
+    border-color: var(--border-strong);
+    color: var(--faint);
+  }
+  .wn {
+    padding: 1px 3px;
+    border-radius: 3px;
+    background: var(--foreground);
+    color: var(--surface);
+    font: 500 9.5px/1 var(--font-mono);
+  }
+  .bd-add,
+  .bd-more {
+    width: 20px !important;
+    height: 20px !important;
+    border-radius: 6px;
+  }
+  /* One board: the + only shows on hover, so a workspace that never uses boards looks as before */
+  .boards.single .bd-add {
+    opacity: 0;
+  }
+  .ws:hover .boards.single .bd-add,
+  .bd-add:focus-visible {
+    opacity: 1;
+  }
+  .boards input {
+    width: 100px;
   }
   .x {
     width: 20px !important;

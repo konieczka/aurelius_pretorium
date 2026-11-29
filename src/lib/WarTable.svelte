@@ -40,7 +40,7 @@
   import { agentProvider, shells } from "./agents.svelte";
   import { fleetRows, fmtSpan, STATUSES, type Row, type Status } from "./fleet";
   import { app, openBrowser, ownerOf, refreshRepo, refreshRepoIfStale } from "./state.svelte";
-  import { activate, folderOf, nameOf, ownerWindow, showTab, tabsIn, ws } from "./workspaces.svelte";
+  import { boardOfTab, boardTabs, folderOf, nameOf, openHere, showTab, ws } from "./workspaces.svelte";
   import { infra, refreshInfra, webContainerPort, webPort } from "./Infra.svelte";
   import { providerName, rangeStart } from "./usageStats";
   import { buildProjects, castraLayout, frontLayout, laneOrder, moveKey, tally, tokensByProject, union, F, type Project, type Rect, type Service, type WarView } from "./war";
@@ -56,7 +56,7 @@
   // ---- data: Fleet's agents, the Servers scan, every workspace's folder ----
   const rows = $derived.by(() => {
     void shells.polled;
-    return fleetRows(ws.all.map((m) => ({ id: m.id, tabs: tabsIn(m.id) })), shells.all);
+    return fleetRows(boardTabs(), shells.all);
   });
   const folders = $derived.by(() => {
     void shells.polled; // other windows' workspaces change folder without telling us
@@ -303,23 +303,22 @@
     const r = agentOf(id);
     if (r?.ws) showTab(r.ws, r.id);
   }
-  const workspaceOf = (tabId: string) => ws.all.find((m) => tabsIn(m.id).some((t) => t.id === tabId))?.id;
-  function openService(id: string) {
+  async function openService(id: string) {
     const s = serviceOf(id);
     const port = s && (s.listener ? webPort(s.listener) : s.container ? webContainerPort(s.container) : undefined);
-    const w = s?.tab ? workspaceOf(s.tab) : undefined;
+    const w = s?.tab ? boardOfTab(s.tab)?.ws : undefined;
     if (port) {
-      // In the workspace of the server's project (its terminal's, else the one showing its folder), unless another
-      // window has that one
+      // In the workspace of the server's project (its terminal's, else the one showing its folder), on a board of it
+      // no other window has
       const key = projects.find((p) => p.services.some((x) => x.id === id))?.key;
       const home = w ?? ws.all.find((m) => key && keyOf(folderOf(m.id)) === key)?.id;
-      if (home && !ownerWindow(home)) activate(home);
+      if (home) await openHere(home);
       openBrowser(`http://localhost:${port}`);
     } else if (s?.tab && w) showTab(w, s.tab);
   }
   function serviceAction(s: Service) {
     const port = s.listener ? webPort(s.listener) : s.container ? webContainerPort(s.container) : undefined;
-    return port ? `Double-click to open localhost:${port} in a browser tab` : s.tab && workspaceOf(s.tab) ? "Double-click to go to its terminal" : "";
+    return port ? `Double-click to open localhost:${port} in a browser tab` : s.tab && boardOfTab(s.tab) ? "Double-click to go to its terminal" : "";
   }
 
   // ---- hover card: the same facts as Fleet's row ----
