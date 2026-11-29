@@ -308,8 +308,8 @@ fn pty_answer(ptys: State<Ptys>, activity: State<activity::Activity>, id: String
     let map = ptys.sessions.lock().unwrap();
     let s = map.get(&id).ok_or("no such pty")?;
     let mut o = s.out.lock().unwrap();
-    let Some(a) = o.signals.approval().filter(|a| a.about == about) else { return Ok(false) };
-    let Some(keys) = (if allow { a.allow } else { a.deny }) else { return Ok(false) };
+    let Some(a) = o.signals.approval().filter(|a| about.is_some() && a.about == about) else { return Ok(false) };
+    let Some(keys) = answer_key(s.running.map(|(g, _)| g), &a, allow) else { return Ok(false) };
     o.input = Some(Instant::now());
     o.asks.typed();
     activity.typed();
@@ -380,6 +380,17 @@ fn hang_up(mut s: Session) {
 
 /// Coding agent CLIs a terminal can run, by the command that starts them (Antigravity's is `agy`).
 const AGENTS: [&str; 6] = ["claude", "codex", "agy", "grok", "opencode", "muse"];
+
+/// Agents whose approval prompts `status::approval_in` is tested against: only theirs get Allow / Deny in the header.
+const ANSWERABLE: [&str; 2] = ["claude", "codex"];
+
+/// Whether `agent`'s approval `a` can be answered from the header with `key` (its allow or deny). It must be named:
+/// pty_answer tells it from a newer approval by `about`, and two unnamed ones would look the same.
+fn answer_key(agent: Option<&str>, a: &status::Approval, allow: bool) -> Option<&'static str> {
+    agent.filter(|g| ANSWERABLE.contains(g))?;
+    a.about.as_ref()?;
+    if allow { a.allow } else { a.deny }
+}
 
 /// The agent a process command line runs: its program, or the script given to an interpreter (npm installs such as
 /// Codex's are `node .../bin/codex`). Names may carry an extension or a version: claude.exe, codex.js, grok-1.0.50, or
@@ -521,7 +532,7 @@ async fn pty_status(ptys: State<'_, Ptys>, seen: Vec<String>, app: AppHandle) ->
             asking,
             since: now.saturating_duration_since(s.watch.changed).as_millis() as u64,
             doing,
-            answerable: approval.as_ref().is_some_and(|a| a.allow.is_some() && a.deny.is_some()),
+            answerable: approval.as_ref().is_some_and(|a| answer_key(agent, a, true).is_some() && answer_key(agent, a, false).is_some()),
             about: approval.and_then(|a| a.about),
             job: if agent.is_none() { commands.get(id).cloned() } else { None },
         });
@@ -1466,6 +1477,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_known_agents_named_approvals_are_answered() {
+        use super::{answer_key, status::Approval};
+        let named = Approval { about: Some("cargo test".into()), allow: Some("\r"), deny: Some("\x1b") };
+        assert_eq!(answer_key(Some("claude"), &named, true), Some("\r"));
+        assert_eq!(answer_key(Some("codex"), &named, false), Some("\x1b"));
+        assert_eq!(answer_key(Some("grok"), &named, true), None); // prompt keys not known
+        assert_eq!(answer_key(None, &named, true), None); // not an agent at all
+        assert_eq!(answer_key(Some("claude"), &Approval { about: None, ..named }, true), None);
+    }
+
     #[test]
     fn a_job_reads_as_typed() {
         assert_eq!(super::job_label("/usr/local/bin/node /opt/homebrew/bin/pnpm tauri dev"), "pnpm tauri dev");

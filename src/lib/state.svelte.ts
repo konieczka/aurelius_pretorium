@@ -260,20 +260,25 @@ function herePlace() {
 
 /** A new, empty file "<Kind> 29 Nov 14.32.<ext>" in `place`'s .pretorium/<sub>: its path. */
 async function pretoriumFile(place: string, sub: "notes" | "canvases", kind: string, ext: string) {
+  if (!place) throw new Error(`Open a folder first: a ${kind.toLowerCase()} is saved in its .pretorium folder`); // else "/.pretorium"
   if (!app.repos[place]) await refreshRepo(place);
   const r = app.repos[place];
   const dir = `${r?.main || r?.root || place}/.pretorium`;
   for (const d of [dir, `${dir}/${sub}`]) await invoke("create_dir", { path: d }).catch(() => {}); // there already
   const name = `${kind} ${stamp()}`;
+  let why = "every name is taken";
   for (let n = 1; n < 50; n++) {
     const path = `${dir}/${sub}/${name}${n > 1 ? ` ${n}` : ""}.${ext}`;
     try {
       await invoke("create_file", { path });
       app.treeVersion++;
       return path;
-    } catch {} // taken (or unwritable: the last try's error is shown)
+    } catch (e) {
+      why = String(e);
+      if (!/exists/i.test(why)) break; // unwritable, gone…: another name won't help
+    }
   }
-  throw new Error(`Couldn't make a ${kind.toLowerCase()} in ${dir}/${sub}`);
+  throw new Error(`Couldn't make a ${kind.toLowerCase()} in ${dir}/${sub}: ${why}`);
 }
 
 /** A Markdown note in the project's .pretorium/notes, after the focused pane (or at `spot`), saved as it's typed. */
