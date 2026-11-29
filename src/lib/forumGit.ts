@@ -7,7 +7,7 @@ import { parseWorktrees } from "./gitOps";
 
 const run = (cwd: string, args: string[]) => invoke<string>("git", { cwd, args });
 
-export type ForumData = { repo: string; main: string | null; mainTip: string; reviews: Review[]; branches: Head[]; tasks: Task[]; runs: Run[]; sizes: Record<string, DiffSize>; conflicted: Set<string>; checks: Check[]; configured: RepoSettings["checks"] };
+export type ForumData = { repo: string; main: string | null; mainTip: string; reviews: Review[]; branches: Head[]; tasks: Task[]; runs: Run[]; sizes: Record<string, DiffSize>; conflicted: Set<string>; checks: Check[]; configured: RepoSettings["checks"]; mergeStrategy: string };
 
 const sizes = new Map<string, DiffSize>();
 const conflicts = new Map<string, boolean>();
@@ -61,7 +61,7 @@ export async function loadForum(at: string): Promise<ForumData> {
   const sized = await Promise.all(reviews.filter((r) => r.ahead && mainTip).map(async (r) => [r.branch, await sizeOf(at, mainTip, r.tip).catch(() => ({ files: 0, added: 0, removed: 0 }))] as const));
   // An old git can't tell: then nothing shows as conflicted here, and the review's merge box says why
   const conflicted = await Promise.all(reviews.filter((r) => r.ahead && mainTip).map((r) => conflictsWithMain(at, main!, mainTip, r.tip).then((c) => (c ? [r.branch] : []), () => [])));
-  return { repo: at, main, mainTip, reviews, branches, tasks, runs, sizes: Object.fromEntries(sized), conflicted: new Set(conflicted.flat()), checks, configured: settings?.checks ?? [] };
+  return { repo: at, main, mainTip, reviews, branches, tasks, runs, sizes: Object.fromEntries(sized), conflicted: new Set(conflicted.flat()), checks, configured: settings?.checks ?? [], mergeStrategy: settings?.mergeStrategy ?? "merge" };
 }
 
 /** The commits `branch` has that `main` doesn't, latest first. */

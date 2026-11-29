@@ -2,7 +2,9 @@
 import type { Shell } from "./agents.svelte";
 import type { Worktree } from "./gitOps";
 
-export type ForumTab = "tasks" | "reviews" | "branches";
+export type ForumTab = "pulls" | "issues" | "branches";
+/** Which side the Forum shows: the GitHub remote, or the local repository. */
+export type ForumSource = "github" | "local";
 
 export type ForumProject = { key: string; name: string };
 

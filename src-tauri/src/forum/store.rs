@@ -75,6 +75,15 @@ const MIGRATIONS: &[&str] = &["
         checks_json TEXT NOT NULL DEFAULT '[]',
         merge_strategy TEXT NOT NULL DEFAULT 'merge'
     );
+", "
+    -- The last answer from GitHub for a repo (see github.rs): the page opens with it, and reads it while offline.
+    CREATE TABLE gh_cache (
+        repo TEXT PRIMARY KEY,
+        slug TEXT NOT NULL,
+        etag TEXT NOT NULL,
+        data TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL
+    );
 "];
 
 /// Bring a connection to the current schema, each step whole or not at all.

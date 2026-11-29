@@ -11,6 +11,7 @@ use crate::status::{Presence, RunEnd, RunEvent, RunTrack};
 use crate::{blocking, err, Res};
 
 pub mod checks;
+pub mod github;
 pub mod gitops;
 pub mod local;
 pub mod store;
