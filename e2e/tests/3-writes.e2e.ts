@@ -11,7 +11,9 @@ async function allowWrites(screen: Screen) {
   await screen.getByRole("button", "Read-only").tap();
   await expect(screen.getByRole("alertdialog", "Allow writes")).toBeVisible();
   await screen.getByRole("button", "Allow writes").tap();
-  await expect(screen.getByRole("button", "Writes allowed")).toBeVisible();
+  // Every database tab shown is a pane: another one may already show "Writes allowed", so check none is read-only
+  await expect(screen.getByRole("button", "Read-only")).toBeHidden();
+  await expect(screen.getByRole("button", "Writes allowed").first()).toBeVisible();
 }
 
 test("allowing writes asks first; then a query can change data", async ({ app, screen }) => {

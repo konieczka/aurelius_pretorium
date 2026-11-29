@@ -45,7 +45,7 @@ const loadWin = (key: string) => B.readWin(load<unknown>(key, null));
 
 
 export const ws = $state({
-  all: loadMeta(),
+  all: [] as B.Meta[], // read in init(): at module load, an import cycle back to state.svelte can leave `store` unset
   open: [] as string[],
   active: "",
   board: {} as Record<string, string>, // workspace id -> the board this window shows of it (for each in `open`)
@@ -706,6 +706,7 @@ function migrateAll() {
 }
 
 function init() {
+  ws.all = loadMeta();
   // First run with workspaces: the single shared layout becomes "Workspace 1".
   if (!ws.all.length) {
     const id = L.uid();

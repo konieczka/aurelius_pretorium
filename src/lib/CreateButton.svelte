@@ -138,6 +138,8 @@
     const move = (e: PointerEvent) => {
       if (open || press) return;
       if (empty || e.buttons || app.dragging || app.floating) return void (hit = null); // resizing, moving a pane, a menu up
+      // A control near a pane's edge (a pager, a column header) stays clickable: the + would cover it
+      if ((e.target as Element).closest?.("[data-pane] :is(button, a, input, select, textarea, [role=button], [role=columnheader], [role=tab])")) return void (hit = null);
       const box = board.getBoundingClientRect();
       const next = look(e.clientX - box.left, e.clientY - box.top);
       // Reaching for the + keeps what it points at, unless that's on to the very rim (a + by the rim covers it)

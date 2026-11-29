@@ -48,6 +48,14 @@ const openedDark = (browser: Browser) =>
 
 async function openTerminal(browser: Browser, screen: Screen, first = true) {
   if (first) await expect(screen.getByText("Nothing open here")).toBeVisible();
+  else {
+    // With panes open the + shows only where the pointer nears a pane's edge: the last pane's right one
+    const at = await browser.evaluate(() => {
+      const r = [...document.querySelectorAll("[data-pane]")].at(-1)!.getBoundingClientRect();
+      return { x: r.right - 6, y: r.top + r.height / 2 };
+    });
+    await browser.mouse.move(at.x, at.y);
+  }
   await screen.getByRole("button", "Create").tap();
   await screen.getByRole("menuitem", /New terminal/).tap();
   await expect(browser.locator(".xterm-screen").first()).toBeVisible();
