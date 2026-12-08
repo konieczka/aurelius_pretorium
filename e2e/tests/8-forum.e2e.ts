@@ -174,7 +174,26 @@ test("a task starts as a draft, and running it opens its agent in a worktree of 
   await switchTo(browser, "Quay");
   await expect(title(browser)).toContainText("quay");
   await expect(browser.locator(".side-term")).toBeHidden();
+
+  // From there it opens in Fleet, beside the panes (it has no tab), and stays through a switch
+  await screen.getByRole("button", "Close the Forum").tap();
+  await setShell(browser, shell.id, shell.cwd, { asking: "approval" });
+  await browser.keyboard.press("Shift+Meta+j");
+  await browser.locator(".fleet .row .main").tap();
+  await expect(browser.locator(".side-term")).toContainText("Waiting for your approval");
+  await expect(browser.locator("main")).toBeVisible();
+  expect((await shellOpened(browser))!.id).toBe(shell.id);
+  await setShell(browser, "stray", "/e2e/stray", { agent: "codex", busy: true }); // another one takes its place
+  await screen.getByRole("button", "Open Codex in the side terminal").tap();
+  await expect(browser.locator(".side-term")).toContainText("Working");
+  await expect.poll(async () => (await shellOpened(browser))!.id).toBe("stray");
   await switchTo(browser, "Harbor");
+  await expect(browser.locator(".side-term")).toBeVisible();
+  await browser.locator(".side-term .xterm-screen").tap();
+  await browser.keyboard.press("Meta+w");
+  await expect(browser.locator(".side-term")).toBeHidden();
+  await setShell(browser, shell.id, shell.cwd, {});
+  await screen.getByRole("button", "Forum").tap();
 
   // It's a review now, under its task's title, saying what its agent is doing
   await browser.locator(".tabs [role=tab]").filter({ hasText: "Pull requests" }).tap();

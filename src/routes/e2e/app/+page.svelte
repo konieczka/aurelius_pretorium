@@ -1,7 +1,6 @@
 <script lang="ts">
   // The whole app's E2E page (see e2e/README.md): on three workspaces with a Claude tab each, its
-  // commands answered here instead of by Tauri. Agents' states come from `window.__e2eShells` (by tab id), which a
-  // test changes. Starts afresh unless opened with ?keep. Dev builds only: production renders nothing here.
+  // commands answered here instead of by Tauri. Starts afresh unless opened with ?keep. Dev builds only: production renders nothing here.
   import { onMount, type Component } from "svelte";
 
   const FOLDERS = { t1: "/e2e/orchard", t2: "/e2e/quarry", t3: "/e2e/harbor" };
@@ -20,9 +19,9 @@
       }
       localStorage.setItem("win:main", JSON.stringify({ open: ws.map((w) => w.id), active: "w1" }));
     }
-    const shells = ((window as unknown as { __e2eShells: unknown }).__e2eShells = Object.fromEntries(
+    const shells = Object.fromEntries(
       Object.entries(FOLDERS).map(([tab, cwd]) => [tab, { agent: "claude", quiet: null, title: "", cwd, busy: false, attention: false, asking: null, since: 60_000 }]),
-    ));
+    );
     const calls: { cmd: string; args: unknown }[] = ((window as unknown as { __e2eCalls: unknown[] }).__e2eCalls = []) as never;
 
     const { mockIPC, mockWindows } = await import("@tauri-apps/api/mocks");

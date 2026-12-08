@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import * as L from "./layout";
 import { allTabs, app, onScreen, refreshRepoIfStale, repoKey } from "./state.svelte";
+import { dock } from "./forumView.svelte";
 import type { Provider } from "./usageStats";
 import { turnDone, type Turn } from "./agentTurn";
 import { resumeCommand, type Resume } from "./taskLaunch";
@@ -108,7 +109,7 @@ function runScripts(found: Record<string, Shell>, now: number) {
 }
 
 /** Tabs on screen here (panes not minimized), if this window has focus. */
-const inView = () => (document.hasFocus() ? onScreen().map((t) => t.id) : []);
+const inView = () => (document.hasFocus() ? [...onScreen().map((t) => t.id), ...(dock.shell ? [dock.shell.id] : [])] : []);
 
 let branchesAt = 0;
 

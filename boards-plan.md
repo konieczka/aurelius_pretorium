@@ -3,6 +3,8 @@
 Design: https://claude.ai/artifact/GDokFbfyL2856stCjHygqD (decisions settled there). Branch `feat/boards`, worktree
 `../fleet_command-boards`.
 
+The War Table named below (`War*`, `/e2e/war`) has since been removed; its E2E page is now `/e2e/app`.
+
 A workspace (folder, name, palette) has one or more **boards**. A board is today's `L.Board` plus its focused pane and
 drafts. A window shows one board per open workspace tab; a board is in at most one window, and only that window writes
 it. One pane lives on one board. The sidebar stays per window, the palette per workspace.

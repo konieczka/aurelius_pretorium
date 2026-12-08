@@ -1,6 +1,6 @@
 // Phase 9: boards, a workspace's arrangements of panes. On /e2e/app: the whole app on three
 // workspaces, One, Two and Three, each with a Claude tab (t1, t2, t3), seeded in the storage format from before boards,
-// so it also covers their migration to one board "Main" each.
+// so it also covers their migration to one board "Main" each. Also the Forum standing in for the panes.
 import { test, type Browser } from "@e2e-dev/web";
 import { expect } from "e2e";
 
@@ -156,4 +156,7 @@ test("the Forum stands in for the panes, from the top bar, taking turns with the
   await expect(browser.locator(".forum")).toBeHidden();
   await expect(browser.locator(".drawer")).toBeVisible(); // Usage opens in the drawer, beside the panes
   await expect(browser.locator("main")).toBeVisible();
+  await screen.getByRole("button", "Forum").tap(); // and the other way round
+  await expect(browser.locator(".drawer")).toBeHidden();
+  await expect(browser.locator(".forum")).toBeVisible();
 });

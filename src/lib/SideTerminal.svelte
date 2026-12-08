@@ -1,16 +1,27 @@
 <script lang="ts">
-  import { ArrowUpRight, GitCompare, GitBranch, MessageCircleQuestion, ShieldQuestion, X } from "@lucide/svelte";
-  import { agentProvider } from "./agents.svelte";
-  import { fmtSpan, type Row, type Status } from "./fleet";
+  import { GitCompare, GitBranch, MessageCircleQuestion, ShieldQuestion, X } from "@lucide/svelte";
+  import { agentProvider, shells } from "./agents.svelte";
+  import { fleetRows, fmtSpan, type Row, type Status } from "./fleet";
   import { app, reviewFolder } from "./state.svelte";
   import { providerName } from "./usageStats";
-  import { boardWindow, nameOf, showTab } from "./workspaces.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
-  import Terminal from "./Terminal.svelte";
-  import { closeDock, dock, setDockWidth } from "./forumView.svelte";
+  import Terminal, { disposeTerm } from "./Terminal.svelte";
+  import { closeDock, dock, setDockWidth, type Docked } from "./forumView.svelte";
 
-  // The side terminal: an agent's terminal beside the Forum, to answer it without leaving the page.
-  let { row }: { row: Row } = $props();
+  // The side terminal: the terminal of an agent with no tab, beside the Forum or the panes, to answer it from there.
+  let { shell }: { shell: Docked } = $props();
+
+  // Until its agent shows up (this terminal may be what starts it) there's only what it was opened with
+  const row = $derived.by((): Row => {
+    const s = shells.all[shell.id];
+    return (s && fleetRows([], { [shell.id]: s })[0]) ?? { ...shell, ws: null, board: null, tab: null, status: "asleep", asking: null, doing: null, about: null, since: null };
+  });
+  // A shell sends to one window: letting go of its terminal here means whichever window opens it next gets it all replayed.
+  const id = $derived(shell.id); // derived: opening the same one again doesn't let go of it
+  $effect(() => {
+    const shown = id;
+    return () => disposeTerm(shown, false);
+  });
 
   const heading: Record<Status, string> = { attention: "Needs you", busy: "Working", idle: "Idle", asleep: "Not started" };
   const askText = (r: Row) => (r.asking === "approval" ? "Waiting for your approval" : r.asking === "question" ? "Asking you a question" : "Your turn");
@@ -19,22 +30,18 @@
 
   const provider = $derived(agentProvider[row.agent]);
   const repo = $derived(app.repos[row.cwd]);
-  // Its shell sends to one window only: one another window has open stays there
-  const elsewhere = $derived(row.board ? boardWindow(row.board) : "");
-
-  const goTo = () => row.ws && showTab(row.ws, row.id);
 
   // Wider or narrower by its left edge
   let resizing = $state<{ x: number; w: number } | null>(null);
   function grip(e: PointerEvent) {
     if (e.button !== 0) return;
-    resizing = { x: e.clientX, w: dock.w };
+    resizing = { x: e.clientX, w: dock.width };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
   const drag = (e: PointerEvent) => resizing && setDockWidth(resizing.w + resizing.x - e.clientX);
 </script>
 
-<aside class="side-term" class:resizing={!!resizing} style:--w="{dock.w}px" aria-label="Side terminal">
+<aside class="side-term" class:resizing={!!resizing} style:--w="{dock.width}px" aria-label="Side terminal">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="grip" title="Drag to resize" onpointerdown={grip} onpointermove={drag} onpointerup={() => (resizing = null)} onpointercancel={() => (resizing = null)}></div>
   <div class="plate" data-status={row.status}>
@@ -52,7 +59,7 @@
           </div>
         </div>
         <p class="meta">
-          <span>{row.ws ? nameOf(row.ws) : "Detached"}</span>
+          <span>Detached</span>
           <span class="sep"></span>
           <span title={row.cwd}>{base(repo?.root || row.cwd)}</span>
           {#if repo?.branch}<span class="sep"></span><span class="br"><GitBranch size={11} strokeWidth={1.5} />{repo.branch}</span>{/if}
@@ -60,21 +67,12 @@
       {/key}
       <div class="acts">
         <button type="button" class="icon-btn" onclick={() => reviewFolder(row.cwd)} title="Review its changes: Source Control shows its worktree" aria-label="Review its changes"><GitCompare size={15} strokeWidth={1.5} /></button>
-        {#if row.ws}<button type="button" class="icon-btn" onclick={goTo} title="Open in its workspace" aria-label="Open in its workspace"><ArrowUpRight size={15} strokeWidth={1.5} /></button>{/if}
         <button type="button" class="icon-btn" onclick={closeDock} title="Close the side terminal (⌘W)" aria-label="Close the side terminal"><X size={15} strokeWidth={1.5} /></button>
       </div>
     </header>
 
     <div class="core">
-      {#if elsewhere}
-        <div class="note">
-          <b>Running in another window</b>
-          <p>Its terminal is open there, and talks to one window at a time.</p>
-          <button type="button" class="go" onclick={goTo}>Go there<span class="arrow"><ArrowUpRight size={13} strokeWidth={1.75} /></span></button>
-        </div>
-      {:else}
-        {#key row.id}<Terminal tabId={row.id} cwd={row.cwd} tab={row.tab ?? undefined} />{/key}
-      {/if}
+      {#key id}<Terminal tabId={id} cwd={row.cwd} />{/key}
     </div>
   </div>
 </aside>
@@ -284,58 +282,6 @@
   .core :global(.term) {
     padding: 8px 0 0 12px;
   }
-  .note {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-content: center;
-    justify-items: center;
-    gap: 6px;
-    padding: 24px;
-    text-align: center;
-    color: var(--muted-foreground);
-  }
-  .note b {
-    color: var(--foreground);
-    font-weight: 600;
-    font-size: 14px;
-  }
-  .note p {
-    margin: 0;
-    max-width: 34ch;
-    font-size: 12.5px;
-  }
-  .go {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 10px;
-    padding: 4px 4px 4px 14px;
-    border: 0;
-    border-radius: 9999px;
-    background: var(--chip-on);
-    box-shadow: var(--sh-chip);
-    color: var(--foreground);
-    font: 500 12.5px var(--font-sans);
-    cursor: pointer;
-    transition: transform var(--dur-quick) var(--ease-out-quint);
-  }
-  .go:active {
-    transform: scale(0.98);
-  }
-  .arrow {
-    display: grid;
-    place-items: center;
-    width: 24px;
-    height: 24px;
-    border-radius: 9999px;
-    background: var(--hover);
-    transition: transform var(--dur-base) var(--ease-out-quint);
-  }
-  .go:hover .arrow {
-    transform: translate(1px, -1px) scale(1.05);
-  }
-
   @media (prefers-reduced-motion: reduce) {
     .side-term,
     header,

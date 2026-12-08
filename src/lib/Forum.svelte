@@ -4,7 +4,6 @@
   import { untrack } from "svelte";
   import { X } from "@lucide/svelte";
   import { shells } from "./agents.svelte";
-  import { fleetRows, type Row } from "./fleet";
   import { forumProject, type ForumTab } from "./forum";
   import { ghForum, syncLine, type GhView } from "./gh";
   import GhBranches from "./GhBranches.svelte";
@@ -17,10 +16,7 @@
   import ForumTasks from "./ForumTasks.svelte";
   import { repos } from "./repos.svelte";
   import ReviewPage from "./ReviewPage.svelte";
-  import SideTerminal from "./SideTerminal.svelte";
   import { app, refreshRepoIfStale, runInTerminal } from "./state.svelte";
-  import { disposeTerm } from "./Terminal.svelte";
-  import { boardTabs } from "./workspaces.svelte";
 
   // Always this workspace's: another project is shown by switching workspace
   const scanned = $derived(repos.of === app.workspace); // else the list is empty, or still the last workspace's
@@ -112,23 +108,6 @@
     return () => void off.then((f) => f?.());
   });
 
-  // The side terminal, for a run. Until its agent shows up it isn't in Fleet's list, and the dock needs a row to open the
-  // terminal that starts it.
-  const dockRow = $derived.by((): Row | undefined => {
-    const d = forum.docked;
-    if (!d) return undefined;
-    const id = d.run.shellId;
-    return fleetRows(boardTabs(), shells.all).find((r) => r.id === id) ?? { id, ws: null, board: null, tab: null, agent: d.run.agent, status: "asleep", asking: null, label: d.label, doing: null, about: null, cwd: d.run.worktree, since: null };
-  });
-  // A shell sends to one window: letting go of its terminal here means whichever window opens it next gets it all replayed.
-  const dockId = $derived(forum.docked?.run.shellId); // derived: opening the same run again doesn't let go of it
-  $effect(() => {
-    const id = dockId;
-    return () => {
-      if (id) disposeTerm(id, false);
-    };
-  });
-
   const review = $derived(forum.review ? data?.reviews.find((r) => r.branch === forum.review) : undefined);
   const loose = $derived(forum.review ? data?.branches.find((b) => b.name === forum.review) : undefined);
 
@@ -159,7 +138,6 @@
   }
 </script>
 
-<div class="forum-shell">
 <div class="forum slab" class:reviewing={!!forum.review}>
   <div class="page">
     <header>
@@ -217,19 +195,9 @@
     {/if}
   </div>
 </div>
-{#if dockRow}<SideTerminal row={dockRow} />{/if}
-</div>
 
 <style>
   /* Plane 2: a slab, like the panes it stands in for */
-  .forum-shell {
-    grid-column: 3;
-    grid-row: 2;
-    display: flex;
-    gap: var(--gap);
-    min-width: 0;
-    min-height: 0;
-  }
   .forum {
     flex: 1;
     min-width: 0;
