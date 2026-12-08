@@ -20,16 +20,17 @@
   import { app, refreshRepoIfStale, runInTerminal } from "./state.svelte";
   import { disposeTerm } from "./Terminal.svelte";
   import WarDock from "./WarDock.svelte";
-  import { war } from "./warView.svelte";
+  import { closeDock, war } from "./warView.svelte";
   import { boardTabs } from "./workspaces.svelte";
 
   // Always this workspace's: another project is shown by switching workspace
-  const inner = $derived(repos.list.map((r) => r.root));
-  const project = $derived(forumProject(app.workspace, inner, app.repos));
+  const scanned = $derived(repos.of === app.workspace); // else the list is empty, or still the last workspace's
+  const found = $derived(forumProject([app.workspace, ...(scanned ? repos.list.map((r) => r.root) : [])].filter(Boolean), app.repos));
+  const project = $derived(found.project);
   const repo = $derived(project?.key ?? "");
 
   $effect(() => {
-    for (const f of [app.workspace, inner[0]]) if (f) refreshRepoIfStale(f, 2500);
+    for (const f of found.look) refreshRepoIfStale(f, 2500);
   });
 
   // ---- what the lists show: read while the page is open and in sight, on the agents' poll, no more than `every` ----
@@ -85,6 +86,7 @@
       gh = null;
       closeReview();
       closeItem();
+      closeDock();
       look();
     });
   });
@@ -166,7 +168,7 @@
       <button type="button" class="icon-btn" onclick={closeForum} title="Close (⌘W)" aria-label="Close the Forum"><X size={15} strokeWidth={1.5} /></button>
     </header>
     {#if !project}
-      <p class="empty">Open a git repository to see its tasks and reviews here.</p>
+      {#if project === null && scanned}<p class="empty">Open a git repository to see its tasks and reviews here.</p>{/if}
     {:else if forum.review && data}
       <ReviewPage at={repo} main={data.main} mainTip={data.mainTip} branch={forum.review} tip={review?.tip ?? loose?.tip ?? ""} worktree={review?.worktree ?? null} dirty={review?.dirty ?? 0} task={review?.task ?? data.tasks.find((t) => t.branch === forum.review) ?? null} runs={data.runs} onchange={look} />
     {:else}

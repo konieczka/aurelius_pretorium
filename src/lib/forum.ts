@@ -10,15 +10,17 @@ export type ForumProject = { key: string; name: string };
 
 type RepoLook = { root: string; main: string };
 
-/** The git project of the workspace on `folder`: its repo's main checkout, whichever worktree is open. A folder that isn't
- * in a repo shows the first of the repos inside it (`inner`). `repos` has what's known so far: none until it's looked up. */
-export function forumProject(folder: string, inner: string[], repos: Record<string, RepoLook | undefined>): ForumProject | undefined {
-  const own = repos[folder];
-  // Only those inside: just after a switch, `inner` can still be the last workspace's
-  const r = own && !own.root ? repos[inner.find((i) => i.startsWith(folder + "/")) ?? ""] : own;
-  if (!r?.root) return undefined;
+/** A workspace's git project: the first of `folders` (its own, then the repos inside it) that git can read, by its main
+ * checkout, whichever worktree is open. `null` when none is one, undefined until that's known. `repos` has what's known so
+ * far; `look` is the folders to look up, in order, up to the one that decides. */
+export function forumProject(folders: string[], repos: Record<string, RepoLook | undefined>): { project: ForumProject | null | undefined; look: string[] } {
+  const i = folders.findIndex((f) => repos[f]?.root !== "");
+  if (i < 0) return { project: null, look: folders };
+  const look = folders.slice(0, i + 1);
+  const r = repos[folders[i]];
+  if (!r) return { project: undefined, look };
   const key = r.main || r.root;
-  return { key, name: key.slice(key.lastIndexOf("/") + 1) };
+  return { project: { key, name: key.slice(key.lastIndexOf("/") + 1) }, look };
 }
 
 /** A task, as the backend's store has it. */

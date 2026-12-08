@@ -7,18 +7,27 @@ test("the project is the workspace's repo, by its main checkout", () => {
     "/dev/app-feature": { root: "/dev/app-feature", main: "/dev/app" },
     "/dev/lib/src": { root: "/dev/lib", main: "" },
   };
-  expect(forumProject("/dev/app", [], repos)).toEqual({ key: "/dev/app", name: "app" });
-  expect(forumProject("/dev/app-feature", [], repos)).toEqual({ key: "/dev/app", name: "app" });
-  expect(forumProject("/dev/lib/src", [], repos)).toEqual({ key: "/dev/lib", name: "lib" });
+  const of = (folder: string) => forumProject([folder], repos).project;
+  expect(of("/dev/app")).toEqual({ key: "/dev/app", name: "app" });
+  expect(of("/dev/app-feature")).toEqual({ key: "/dev/app", name: "app" });
+  expect(of("/dev/lib/src")).toEqual({ key: "/dev/lib", name: "lib" });
 });
 
-test("a workspace that isn't a repo shows the first one inside it, never another workspace's", () => {
-  const repos = { "/work": { root: "", main: "" }, "/work/api": { root: "/work/api", main: "" }, "/work/web": { root: "/work/web", main: "" }, "/dev/app": { root: "/dev/app", main: "" } };
-  expect(forumProject("/work", ["/work/api", "/work/web"], repos)).toEqual({ key: "/work/api", name: "api" });
-  expect(forumProject("/work", ["/dev/app"], repos)).toBeUndefined();
-  expect(forumProject("/work", [], repos)).toBeUndefined();
-  expect(forumProject("/unknown", ["/unknown/x"], repos)).toBeUndefined();
-  expect(forumProject("", [], repos)).toBeUndefined();
+test("a workspace that isn't a repo shows the first one inside it that git can read", () => {
+  const none = { root: "", main: "" };
+  const web = { root: "/work/web", main: "" };
+  const folders = ["/work", "/work/api", "/work/web", "/work/zoo"];
+  // Looked up one at a time, and nothing is said until one decides it
+  expect(forumProject(folders, {})).toEqual({ project: undefined, look: ["/work"] });
+  expect(forumProject(folders, { "/work": none })).toEqual({ project: undefined, look: ["/work", "/work/api"] });
+  // api is a worktree whose main checkout is gone, say. A later one known already doesn't jump the queue
+  expect(forumProject(folders, { "/work": none, "/work/web": web }).project).toBeUndefined();
+  expect(forumProject(folders, { "/work": none, "/work/api": none, "/work/web": web })).toEqual({ project: { key: "/work/web", name: "web" }, look: folders.slice(0, 3) });
+});
+
+test("no project, once every folder is known not to be a repo", () => {
+  expect(forumProject(["/notes"], { "/notes": { root: "", main: "" }, "/dev/app": { root: "/dev/app", main: "" } })).toEqual({ project: null, look: ["/notes"] });
+  expect(forumProject([], {})).toEqual({ project: null, look: [] });
 });
 
 test("heads and commits keep tabs in their subjects", () => {

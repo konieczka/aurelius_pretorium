@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The Forum tests' repository, made afresh each run: real git, nothing canned. `harbor` has a main branch, a branch with a
 # worktree (committed work, plus an uncommitted file), a branch with no worktree, and one already merged. `quay` is another
-# project, for a second workspace.
+# project, for a second workspace. `docks` is a folder of repos, for a third: the first is a worktree whose main checkout is
+# gone, so git can't read it.
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)/fixtures/.forum"
 rm -rf "$root"
@@ -52,3 +53,10 @@ printf 'work in progress\n' > notes.txt
 g init -q -b main "$root/quay"
 cd "$root/quay"
 g commit -q --allow-empty -m "Start the quay"
+
+g init -q -b main "$root/gone"
+g -C "$root/gone" commit -q --allow-empty -m "Start what goes"
+g -C "$root/gone" worktree add -q -b orphan "$root/docks/a-orphan"
+rm -rf "$root/gone"
+g init -q -b main "$root/docks/b-slip"
+g -C "$root/docks/b-slip" commit -q --allow-empty -m "Start the slip"
