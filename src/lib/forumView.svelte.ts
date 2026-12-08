@@ -7,10 +7,9 @@ import { closeWar, openDock, war } from "./warView.svelte";
 import type { ForumSource, ForumTab, Run } from "./forum";
 
 // The Forum stands in for this window's panes while open, taking turns with the other full-page views. Per window, not
-// saved. `repo` is the project it shows (a main checkout), "" until one is picked: the workspace's, by default. `review`
-// is the branch whose review page is open, if any.
+// saved. The project it shows is always the current workspace's. `review` is the branch whose review page is open, if any.
 // `source` is GitHub or Local (GitHub when the project has a GitHub remote); `item` is the GitHub issue or PR whose page is open.
-export const forum = $state({ open: false, repo: "", tab: "pulls" as ForumTab, source: "github" as ForumSource, item: 0, review: "", docked: null as { run: Run; label: string } | null });
+export const forum = $state({ open: false, tab: "pulls" as ForumTab, source: "github" as ForumSource, item: 0, review: "", docked: null as { run: Run; label: string } | null });
 
 export function toggleForum() {
   forum.open = !forum.open;
