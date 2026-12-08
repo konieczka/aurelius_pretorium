@@ -46,7 +46,7 @@
   // The shell itself lives in the backend under the tab id and outlives this window too (reload, workspace moved).
   type Entry = { term: Terminal; fit: FitAddon; host: HTMLDivElement; chan: Channel<ArrayBuffer>; ready: boolean; send: (data: string) => void };
   const entries = new Map<string, Entry>();
-  // Where a terminal is mounted, latest last: the War Table's side terminal borrows one a hidden pane still holds,
+  // Where a terminal is mounted, latest last: the Forum's side terminal borrows one a hidden pane still holds,
   // and hands it back when it lets go
   const mounts = new Map<string, HTMLElement[]>();
   // A view out of sight this long is let go (its xterm, WebGL context, and the output sent to it), the shell kept:
@@ -211,7 +211,7 @@
         if (spawned) reports.delete(id);
         else if (reports.has(id)) e.send(themeReport()); // the theme may have changed while no view was attached
         // A fresh shell for a tab that had an agent running: start it again.
-        const t = L.findTab(app.board, id) ?? own; // or a tab of another workspace, opened beside the War Table
+        const t = L.findTab(app.board, id) ?? own; // or a tab of another workspace, opened beside the Forum
         const agent = spawned && !pending.has(id) && t && (await relaunchCommand(t));
         const data = pending.get(id) ?? (agent ? agent + "\r" : "");
         if (data) pending.delete(id), write(data);

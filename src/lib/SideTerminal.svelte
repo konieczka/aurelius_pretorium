@@ -7,76 +7,66 @@
   import { boardWindow, nameOf, showTab } from "./workspaces.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import Terminal from "./Terminal.svelte";
-  import { closeDock, setDockWidth, war } from "./warView.svelte";
+  import { closeDock, dock, setDockWidth } from "./forumView.svelte";
 
-  // The side terminal: an agent's terminal beside the War Table, to answer it without leaving the table. `row` is
-  // the agent the table shows for `war.dock`; gone when its terminal was closed.
-  let { row }: { row: Row | undefined } = $props();
+  // The side terminal: an agent's terminal beside the Forum, to answer it without leaving the page.
+  let { row }: { row: Row } = $props();
 
   const heading: Record<Status, string> = { attention: "Needs you", busy: "Working", idle: "Idle", asleep: "Not started" };
   const askText = (r: Row) => (r.asking === "approval" ? "Waiting for your approval" : r.asking === "question" ? "Asking you a question" : "Your turn");
   const title = (r: Row) => r.label || (agentProvider[r.agent] ? providerName[agentProvider[r.agent]] : r.agent);
   const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);
 
-  const provider = $derived(row ? agentProvider[row.agent] : undefined);
-  const repo = $derived(row ? app.repos[row.cwd] : undefined);
+  const provider = $derived(agentProvider[row.agent]);
+  const repo = $derived(app.repos[row.cwd]);
   // Its shell sends to one window only: one another window has open stays there
-  const elsewhere = $derived(row?.board ? boardWindow(row.board) : "");
+  const elsewhere = $derived(row.board ? boardWindow(row.board) : "");
 
-  const goTo = () => row?.ws && showTab(row.ws, row.id);
+  const goTo = () => row.ws && showTab(row.ws, row.id);
 
   // Wider or narrower by its left edge
   let resizing = $state<{ x: number; w: number } | null>(null);
   function grip(e: PointerEvent) {
     if (e.button !== 0) return;
-    resizing = { x: e.clientX, w: war.dockW };
+    resizing = { x: e.clientX, w: dock.w };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
   const drag = (e: PointerEvent) => resizing && setDockWidth(resizing.w + resizing.x - e.clientX);
 </script>
 
-<aside class="war-dock" class:resizing={!!resizing} style:--w="{war.dockW}px" aria-label="Side terminal">
+<aside class="side-term" class:resizing={!!resizing} style:--w="{dock.w}px" aria-label="Side terminal">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="grip" title="Drag to resize" onpointerdown={grip} onpointermove={drag} onpointerup={() => (resizing = null)} onpointercancel={() => (resizing = null)}></div>
-  <div class="plate" data-status={row?.status}>
+  <div class="plate" data-status={row.status}>
     <header>
-      {#if row}
-        {#key row.id}
-          <div class="who">
-            <span class="badge" style:color={provider ? `var(--usage-${provider})` : undefined}>{#if provider}<ProviderIcon {provider} size={15} />{/if}</span>
-            <div class="name">
-              <b title={title(row)}>{title(row)}</b>
-              <span class="state" class:hot={row.status === "attention"}>
-                <span class="glyph {row.status}"></span>
-                {#if row.asking === "approval"}<ShieldQuestion size={12} strokeWidth={1.75} />{:else if row.asking === "question"}<MessageCircleQuestion size={12} strokeWidth={1.75} />{/if}
-                {row.status === "attention" ? askText(row) : heading[row.status]}{#if row.since !== null}<span class="faint">· {fmtSpan(row.since)}</span>{/if}
-              </span>
-            </div>
+      {#key row.id}
+        <div class="who">
+          <span class="badge" style:color={provider ? `var(--usage-${provider})` : undefined}>{#if provider}<ProviderIcon {provider} size={15} />{/if}</span>
+          <div class="name">
+            <b title={title(row)}>{title(row)}</b>
+            <span class="state" class:hot={row.status === "attention"}>
+              <span class="glyph {row.status}"></span>
+              {#if row.asking === "approval"}<ShieldQuestion size={12} strokeWidth={1.75} />{:else if row.asking === "question"}<MessageCircleQuestion size={12} strokeWidth={1.75} />{/if}
+              {row.status === "attention" ? askText(row) : heading[row.status]}{#if row.since !== null}<span class="faint">· {fmtSpan(row.since)}</span>{/if}
+            </span>
           </div>
-          <p class="meta">
-            <span>{row.ws ? nameOf(row.ws) : "Detached"}</span>
-            <span class="sep"></span>
-            <span title={row.cwd}>{base(repo?.root || row.cwd)}</span>
-            {#if repo?.branch}<span class="sep"></span><span class="br"><GitBranch size={11} strokeWidth={1.5} />{repo.branch}</span>{/if}
-          </p>
-        {/key}
-      {:else}
-        <div class="who"><div class="name"><b>Terminal closed</b></div></div>
-      {/if}
+        </div>
+        <p class="meta">
+          <span>{row.ws ? nameOf(row.ws) : "Detached"}</span>
+          <span class="sep"></span>
+          <span title={row.cwd}>{base(repo?.root || row.cwd)}</span>
+          {#if repo?.branch}<span class="sep"></span><span class="br"><GitBranch size={11} strokeWidth={1.5} />{repo.branch}</span>{/if}
+        </p>
+      {/key}
       <div class="acts">
-        {#if row}<button type="button" class="icon-btn" onclick={() => reviewFolder(row.cwd)} title="Review its changes: Source Control shows its worktree" aria-label="Review its changes"><GitCompare size={15} strokeWidth={1.5} /></button>{/if}
-        {#if row?.ws}<button type="button" class="icon-btn" onclick={goTo} title="Open in its workspace" aria-label="Open in its workspace"><ArrowUpRight size={15} strokeWidth={1.5} /></button>{/if}
+        <button type="button" class="icon-btn" onclick={() => reviewFolder(row.cwd)} title="Review its changes: Source Control shows its worktree" aria-label="Review its changes"><GitCompare size={15} strokeWidth={1.5} /></button>
+        {#if row.ws}<button type="button" class="icon-btn" onclick={goTo} title="Open in its workspace" aria-label="Open in its workspace"><ArrowUpRight size={15} strokeWidth={1.5} /></button>{/if}
         <button type="button" class="icon-btn" onclick={closeDock} title="Close the side terminal (⌘W)" aria-label="Close the side terminal"><X size={15} strokeWidth={1.5} /></button>
       </div>
     </header>
 
     <div class="core">
-      {#if !row}
-        <div class="note">
-          <b>This agent's terminal was closed</b>
-          <p>Pick another agent on the table.</p>
-        </div>
-      {:else if elsewhere}
+      {#if elsewhere}
         <div class="note">
           <b>Running in another window</b>
           <p>Its terminal is open there, and talks to one window at a time.</p>
@@ -90,8 +80,8 @@
 </aside>
 
 <style>
-  /* A slab beside the table's, holding the terminal in a recessed core: slab and core share their curve */
-  .war-dock {
+  /* A slab beside the page's, holding the terminal in a recessed core: slab and core share their curve */
+  .side-term {
     --r: var(--r-pane);
     --inset: 6px;
     position: relative;
@@ -147,7 +137,7 @@
     box-shadow: var(--sh-slab);
     transition: box-shadow var(--dur-base) var(--ease-out-quint);
   }
-  /* What needs you is ember everywhere on the table: its plate too */
+  /* What needs you is ember, as in Fleet */
   .plate[data-status="attention"] {
     box-shadow: var(--sh-slab), 0 0 0 1px oklch(0.7 0.17 50 / 42%);
   }
@@ -251,7 +241,7 @@
     gap: 4px;
   }
 
-  /* Status glyphs: Fleet's, as on the table */
+  /* Status glyphs: Fleet's */
   .glyph {
     flex: none;
     display: inline-block;
@@ -347,7 +337,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .war-dock,
+    .side-term,
     header,
     .glyph.attention {
       animation: none;

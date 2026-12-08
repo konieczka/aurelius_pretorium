@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The War Table's E2E page (see e2e/README.md): the whole app, on three workspaces with a Claude tab each, its
+  // The whole app's E2E page (see e2e/README.md): on three workspaces with a Claude tab each, its
   // commands answered here instead of by Tauri. Agents' states come from `window.__e2eShells` (by tab id), which a
   // test changes. Starts afresh unless opened with ?keep. Dev builds only: production renders nothing here.
   import { onMount, type Component } from "svelte";

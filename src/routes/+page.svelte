@@ -34,9 +34,7 @@
   import GalleyIcon from "$lib/GalleyIcon.svelte";
   import Drawer from "$lib/Drawer.svelte";
   import { DRAWER_W, DRAWER_WIDE_W, drawer, drawerOpen, inDrawer, closeDrawerView } from "$lib/drawerView.svelte";
-  import WarTable from "$lib/WarTable.svelte";
-  import { closeDock, closeWar, toggleWar, war } from "$lib/warView.svelte";
-  import { closeForum, forum } from "$lib/forumView.svelte";
+  import { closeDock, closeForum, forum } from "$lib/forumView.svelte";
   import Forum from "$lib/Forum.svelte";
   import { toggleSettings } from "$lib/settingsView.svelte";
   import {
@@ -154,9 +152,7 @@
       k === "m" && e.shiftKey ? toggleMcp :
       k === "a" && e.shiftKey ? toggleAgents :
       k === "j" && e.shiftKey ? toggleFleet :
-      k === "y" && e.shiftKey ? toggleWar :
-      k === "w" && (war.open || forum.open) && war.dock ? closeDock :
-      k === "w" && war.open ? closeWar :
+      k === "w" && forum.open && forum.docked ? closeDock :
       k === "w" && forum.open ? closeForum :
       // ⌥⌘0…5: Custom, then the layout presets (by key position: ⌥ turns the digits into other characters)
       e.altKey && /^Digit[0-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1] ?? "custom") :
@@ -284,10 +280,10 @@
         {/each}
       </div>
     </aside>
-    <!-- The War Table and Forum stand in for the panes; they stay mounted (terminals keep running). The other views open in the drawer beside them. -->
-    <main class:away={war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /></main>
+    <!-- The Forum stands in for the panes; they stay mounted (terminals keep running). The other views open in the drawer beside them. -->
+    <main class:away={forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /></main>
     {#if drawerOpen()}<Drawer />{/if}
-    {#if war.open}<WarTable />{:else if forum.open}<Forum />{/if}
+    {#if forum.open}<Forum />{/if}
     </div>
   <QuickPick />
   <BoardsOverview />

@@ -4,7 +4,6 @@ import { closeSkills } from "./skillsView.svelte";
 import { closeAgents } from "./agentsView.svelte";
 import { closeSettings } from "./settingsView.svelte";
 import { closeMcp } from "./mcpView.svelte";
-import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 
 // The Usage view opens in the right drawer, beside the panes, taking turns with the other drawer views. Per window, not saved.
@@ -22,7 +21,7 @@ export const usage = $state({
 
 export function toggleUsage() {
   usage.open = !usage.open;
-  if (usage.open) (closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeWar(), closeForum());
+  if (usage.open) (closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeForum());
 }
 export const closeUsage = () => (usage.open = false);
 

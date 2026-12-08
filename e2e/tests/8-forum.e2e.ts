@@ -108,7 +108,7 @@ test("a task starts as a draft, and running it opens its agent in a worktree of 
   await browser.locator(".box [role=option]").filter({ hasText: "Claude" }).tap();
 
   // The terminal opens beside the page, in the new worktree, and the agent is told to read its prompt
-  await expect(browser.locator(".war-dock")).toBeVisible();
+  await expect(browser.locator(".side-term")).toBeVisible();
   await expect.poll(() => typed(browser)).toContain(`claude "$(cat '`);
   await expect.poll(() => typed(browser)).toContain("prompt.md");
   const shell = (await shellOpened(browser))!;
@@ -126,9 +126,9 @@ test("a task starts as a draft, and running it opens its agent in a worktree of 
 
   // Closing the side terminal leaves the run going, and it opens again
   await screen.getByRole("button", "Close the side terminal").tap();
-  await expect(browser.locator(".war-dock")).toBeHidden();
+  await expect(browser.locator(".side-term")).toBeHidden();
   await row("button").filter({ hasText: "Terminal" }).tap();
-  await expect(browser.locator(".war-dock")).toBeVisible();
+  await expect(browser.locator(".side-term")).toBeVisible();
   await screen.getByRole("button", "Close the side terminal").tap();
 
   // It's a review now, under its task's title, saying what its agent is doing
@@ -200,7 +200,7 @@ test("a comment on a line stays, and goes to the agent on its branch", async ({ 
   // No agent is on it: sending starts one, in a worktree for the branch, told what was said
   await browser.locator(".review .title button").filter({ hasText: "Start agent with comments" }).tap();
   await browser.locator(".box [role=option]").filter({ hasText: "Claude" }).tap();
-  await expect(browser.locator(".war-dock")).toBeVisible();
+  await expect(browser.locator(".side-term")).toBeVisible();
   await lastTyped(browser, `claude "$(cat '`);
   const shell = (await shellOpened(browser))!;
   expect(shell.cwd).toMatch(/harbor-loose-idea$/);
@@ -321,7 +321,7 @@ test("a task whose agent has committed nothing has nothing to merge", async ({ a
   const row = (more = "") => inRow(browser, "Full loop", more);
   await row("button").filter({ hasText: "Run" }).tap();
   await browser.locator(".box [role=option]").filter({ hasText: "Claude" }).tap();
-  await expect(browser.locator(".war-dock")).toBeVisible();
+  await expect(browser.locator(".side-term")).toBeVisible();
   const shell = (await shellOpened(browser))!;
   await setShell(browser, shell.id, shell.cwd, { busy: true });
   await expect(row("[data-status]")).toHaveText("Working");

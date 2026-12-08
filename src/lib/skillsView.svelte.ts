@@ -6,7 +6,6 @@ import { closeUsage } from "./usageView.svelte";
 import { closeAgents } from "./agentsView.svelte";
 import { closeSettings } from "./settingsView.svelte";
 import { closeMcp } from "./mcpView.svelte";
-import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 
 // The Skills view opens in the right drawer, beside the panes, taking turns with the other drawer views. Per window, not saved.
@@ -28,7 +27,7 @@ export const skills = $state({
 
 export function toggleSkills() {
   skills.open = !skills.open;
-  if (skills.open) (closeUsage(), closeAgents(), closeSettings(), closeMcp(), closeWar(), closeForum());
+  if (skills.open) (closeUsage(), closeAgents(), closeSettings(), closeMcp(), closeForum());
 }
 export const closeSkills = () => (skills.open = false);
 

@@ -17,10 +17,9 @@
   import ForumTasks from "./ForumTasks.svelte";
   import { pick } from "./QuickPick.svelte";
   import ReviewPage from "./ReviewPage.svelte";
+  import SideTerminal from "./SideTerminal.svelte";
   import { app, refreshRepoIfStale, runInTerminal } from "./state.svelte";
   import { disposeTerm } from "./Terminal.svelte";
-  import WarDock from "./WarDock.svelte";
-  import { war } from "./warView.svelte";
   import { boardTabs, folderOf, ws } from "./workspaces.svelte";
 
   const folders = $derived([...new Set([app.workspace, ...ws.all.map((m) => folderOf(m.id))].filter(Boolean))]);
@@ -115,15 +114,15 @@
   // The side terminal, for a run. Until its agent shows up it isn't in Fleet's list, and the dock needs a row to open the
   // terminal that starts it.
   const dockRow = $derived.by((): Row | undefined => {
-    if (!war.dock) return undefined;
-    const row = fleetRows(boardTabs(), shells.all).find((r) => r.id === war.dock);
-    if (row) return row;
     const d = forum.docked;
-    return d?.run.shellId === war.dock ? { id: war.dock, ws: null, board: null, tab: null, agent: d.run.agent, status: "asleep", asking: null, label: d.label, doing: null, about: null, cwd: d.run.worktree, since: null } : undefined;
+    if (!d) return undefined;
+    const id = d.run.shellId;
+    return fleetRows(boardTabs(), shells.all).find((r) => r.id === id) ?? { id, ws: null, board: null, tab: null, agent: d.run.agent, status: "asleep", asking: null, label: d.label, doing: null, about: null, cwd: d.run.worktree, since: null };
   });
   // A shell sends to one window: letting go of its terminal here means whichever window opens it next gets it all replayed.
+  const dockId = $derived(forum.docked?.run.shellId); // derived: opening the same run again doesn't let go of it
   $effect(() => {
-    const id = war.dock;
+    const id = dockId;
     return () => {
       if (id) disposeTerm(id, false);
     };
@@ -225,7 +224,7 @@
     {/if}
   </div>
 </div>
-{#if war.dock}<WarDock row={dockRow} />{/if}
+{#if dockRow}<SideTerminal row={dockRow} />{/if}
 </div>
 
 <style>

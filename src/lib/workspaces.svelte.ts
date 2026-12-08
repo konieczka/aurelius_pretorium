@@ -12,7 +12,6 @@ import { closeSkills } from "./skillsView.svelte";
 import { closeAgents } from "./agentsView.svelte";
 import { closeSettings } from "./settingsView.svelte";
 import { closeMcp } from "./mcpView.svelte";
-import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 import { draftOf, queueDraft } from "./Editor.svelte";
 import { pick } from "./QuickPick.svelte";
@@ -222,7 +221,7 @@ export async function showTab(id: string, tabId: string) {
 }
 
 function reveal(tabId: string) {
-  closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeWar(), closeForum(); // the panes come back from a full-page view
+  closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeMcp(), closeForum(); // the panes come back from a full-page view
 
   if (app.board.hidden.includes(tabId)) restoreTab(tabId);
   else activateTab(tabId);

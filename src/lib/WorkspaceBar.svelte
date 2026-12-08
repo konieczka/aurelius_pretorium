@@ -1,6 +1,6 @@
 <script lang="ts">
   import MinDock from "./MinDock.svelte";
-  import { GitPullRequest, Bell, BellOff, Brain, Flame, Gauge, Monitor, Moon, Plug, Sun, PanelLeft, PanelLeftClose, Plus, ChevronDown, Settings, SlidersHorizontal, Swords, X } from "@lucide/svelte";
+  import { GitPullRequest, Bell, BellOff, Brain, Flame, Gauge, Monitor, Moon, Plug, Sun, PanelLeft, PanelLeftClose, Plus, ChevronDown, Settings, SlidersHorizontal, X } from "@lucide/svelte";
   import { PALETTES, setMode, theme, type Mode, type Palette } from "./theme.svelte";
   import { paletteName } from "./palette";
   import { settings, toggleSettings } from "./settingsView.svelte";
@@ -10,7 +10,6 @@
   import { skills, toggleSkills } from "./skillsView.svelte";
   import { mcp, toggleMcp } from "./mcpView.svelte";
   import { agents, toggleAgents } from "./agentsView.svelte";
-  import { toggleWar, war } from "./warView.svelte";
   import { forum, toggleForum } from "./forumView.svelte";
   import { activity, shells } from "./agents.svelte";
   import { app, toggleSidebar } from "./state.svelte";
@@ -339,16 +338,6 @@
   <LayoutPicker />
   <button class="icon-btn" onclick={cycleTheme} title="Theme: {modes[theme.mode].label} (next: {modes[nextMode[theme.mode]].label})" aria-label="Theme: {modes[theme.mode].label}">
     <ThemeIcon size={14} strokeWidth={1.5} />
-  </button>
-  <button
-    class="icon-btn view"
-    class:on={war.open}
-    onclick={toggleWar}
-    title="War Table: every project's agents and servers on one canvas (⇧⌘Y)"
-    aria-label="War Table"
-    aria-pressed={war.open}
-  >
-    <Swords size={14} strokeWidth={1.5} />
   </button>
   <button class="icon-btn view" class:on={forum.open} onclick={toggleForum} title="Forum: this project's tasks and reviews" aria-label="Forum" aria-pressed={forum.open}>
     <GitPullRequest size={14} strokeWidth={1.5} />

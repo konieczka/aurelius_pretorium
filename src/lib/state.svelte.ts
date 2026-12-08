@@ -7,12 +7,11 @@ import { disposeBrowser, focusAddress } from "./Browser.svelte";
 import { hasPreview, isDrawing } from "./media";
 import { closeUsage } from "./usageView.svelte";
 import { closeSkills } from "./skillsView.svelte";
-import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 import { shells } from "./agents.svelte";
 
-/** Opening a tab brings the panes back from the Usage, Skills or War Table view. */
-const closeViews = () => (closeUsage(), closeSkills(), closeWar(), closeForum());
+/** Opening a tab brings the panes back from the Usage, Skills or Forum view. */
+const closeViews = () => (closeUsage(), closeSkills(), closeForum());
 
 // localStorage is shared by all windows of the app.
 export const store = {

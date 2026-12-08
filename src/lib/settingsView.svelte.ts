@@ -2,7 +2,6 @@ import { closeUsage } from "./usageView.svelte";
 import { closeSkills } from "./skillsView.svelte";
 import { closeAgents } from "./agentsView.svelte";
 import { closeMcp } from "./mcpView.svelte";
-import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 
 // The Settings view opens in the right drawer, beside the panes, taking turns with the other drawer views.
@@ -11,6 +10,6 @@ export const settings = $state({ open: false });
 
 export function toggleSettings() {
   settings.open = !settings.open;
-  if (settings.open) (closeUsage(), closeSkills(), closeAgents(), closeMcp(), closeWar(), closeForum());
+  if (settings.open) (closeUsage(), closeSkills(), closeAgents(), closeMcp(), closeForum());
 }
 export const closeSettings = () => (settings.open = false);
