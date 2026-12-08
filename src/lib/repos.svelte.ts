@@ -25,7 +25,8 @@ export type RepoSum = {
   worktrees: WtSum[];
   loose: Ref[]; // branches with no worktree, newest first
 };
-export const repos = $state({ list: [] as RepoSum[] });
+/** `of` is the folder `list` was found in, "" until the scan is done: an empty list then means it has none. */
+export const repos = $state({ of: "", list: [] as RepoSum[] });
 
 const COLORS = 6; // --repo-1 … --repo-6 in app.css
 const under = (p: string, root: string) => p === root || p.startsWith(root + "/");
@@ -117,6 +118,7 @@ export function watchRepos() {
       const name = root === ws ? ws.slice(ws.lastIndexOf("/") + 1) : root.slice(ws.length + 1);
       return had ? Object.assign(had, { color: (i % COLORS) + 1 }) : { root, name, color: (i % COLORS) + 1, head: "", ahead: 0, behind: 0, changes: 0, upstream: false, deco: emptyDeco(), raw: "", worktrees: [], loose: [] };
     });
+    repos.of = ws;
     // A folder that isn't a repo itself: Source Control starts on the first one inside it.
     if (!app.scope && roots.length && !roots.includes(ws)) setScope(roots[0]);
     repos.list.forEach(poll);
@@ -128,6 +130,7 @@ export function watchRepos() {
     alive = false;
     clearInterval(t);
     window.removeEventListener("focus", scan);
+    repos.of = "";
     repos.list = [];
   };
 }

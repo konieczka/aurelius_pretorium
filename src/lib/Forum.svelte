@@ -2,35 +2,34 @@
   import { invoke } from "@tauri-apps/api/core";
   import { emit, listen } from "@tauri-apps/api/event";
   import { untrack } from "svelte";
-  import { ChevronsUpDown, X } from "@lucide/svelte";
+  import { X } from "@lucide/svelte";
   import { shells } from "./agents.svelte";
   import { fleetRows, type Row } from "./fleet";
-  import { forumProjects, type ForumTab } from "./forum";
+  import { forumProject, type ForumTab } from "./forum";
   import { ghForum, syncLine, type GhView } from "./gh";
   import GhBranches from "./GhBranches.svelte";
   import GhItem from "./GhItem.svelte";
   import GhList from "./GhList.svelte";
   import { loadForum, type ForumData } from "./forumGit";
-  import { closeForum, closeItem, closeReview, forum, openItem } from "./forumView.svelte";
+  import { closeDock, closeForum, closeItem, closeReview, forum, openItem } from "./forumView.svelte";
   import ForumBranches from "./ForumBranches.svelte";
   import ForumReviews from "./ForumReviews.svelte";
   import ForumTasks from "./ForumTasks.svelte";
-  import { pick } from "./QuickPick.svelte";
+  import { repos } from "./repos.svelte";
   import ReviewPage from "./ReviewPage.svelte";
   import SideTerminal from "./SideTerminal.svelte";
   import { app, refreshRepoIfStale, runInTerminal } from "./state.svelte";
   import { disposeTerm } from "./Terminal.svelte";
-  import { boardTabs, folderOf, ws } from "./workspaces.svelte";
+  import { boardTabs } from "./workspaces.svelte";
 
-  const folders = $derived([...new Set([app.workspace, ...ws.all.map((m) => folderOf(m.id))].filter(Boolean))]);
-  const projects = $derived(forumProjects(folders, app.repos));
-  // The one picked, while it's still around; else this workspace's
-  const here = $derived(forumProjects([app.workspace], app.repos)[0]);
-  const project = $derived(projects.find((p) => p.key === forum.repo) ?? here ?? projects[0]);
+  // Always this workspace's: another project is shown by switching workspace
+  const scanned = $derived(repos.of === app.workspace); // else the list is empty, or still the last workspace's
+  const found = $derived(forumProject([app.workspace, ...(scanned ? repos.list.map((r) => r.root) : [])].filter(Boolean), app.repos));
+  const project = $derived(found.project);
   const repo = $derived(project?.key ?? "");
 
   $effect(() => {
-    for (const f of folders) refreshRepoIfStale(f, 2500);
+    for (const f of found.look) refreshRepoIfStale(f, 2500);
   });
 
   // ---- what the lists show: read while the page is open and in sight, on the agents' poll, no more than `every` ----
@@ -55,6 +54,7 @@
       if (at === repo) gh = { state: gh?.remote ? "stale" : "none", message: String(e), remote: gh?.remote ?? null, data: gh?.data ?? null, fetchedAt: gh?.fetchedAt ?? 0, limitedUntil: 0 };
     } finally {
       ghLooking = false;
+      if (at !== repo) lookGitHub(); // switched meanwhile: that project's look was turned away
     }
   }
 
@@ -85,6 +85,7 @@
       gh = null;
       closeReview();
       closeItem();
+      closeDock();
       look();
     });
   });
@@ -156,25 +157,17 @@
     closeForum();
     runInTerminal(repo, `gh auth login -h ${host}`);
   }
-
-  async function pickProject() {
-    const v = await pick("Show which project?", projects.map((p) => ({ label: p.name, detail: p.key, hint: p.key === project?.key ? "showing" : "", value: p.key })));
-    if (v) forum.repo = v;
-  }
 </script>
 
 <div class="forum-shell">
 <div class="forum slab" class:reviewing={!!forum.review}>
   <div class="page">
     <header>
-      <button type="button" class="project" onclick={pickProject} disabled={projects.length < 2} title={project?.key} aria-label="Project: {project?.name ?? 'none'}">
-        <h1>{project?.name ?? "Forum"}</h1>
-        {#if projects.length > 1}<ChevronsUpDown size={14} strokeWidth={1.5} />{/if}
-      </button>
+      <h1 title={project?.key}>{project?.name ?? "Forum"}</h1>
       <button type="button" class="icon-btn" onclick={closeForum} title="Close (⌘W)" aria-label="Close the Forum"><X size={15} strokeWidth={1.5} /></button>
     </header>
     {#if !project}
-      <p class="empty">Open a git repository to see its tasks and reviews here.</p>
+      {#if project === null && scanned}<p class="empty">Open a git repository to see its tasks and reviews here.</p>{/if}
     {:else if forum.review && data}
       <ReviewPage at={repo} main={data.main} mainTip={data.mainTip} branch={forum.review} tip={review?.tip ?? loose?.tip ?? ""} worktree={review?.worktree ?? null} dirty={review?.dirty ?? 0} task={review?.task ?? data.tasks.find((t) => t.branch === forum.review) ?? null} runs={data.runs} onchange={look} />
     {:else}
@@ -271,20 +264,6 @@
   }
   .reviewing header {
     margin-bottom: 8px;
-  }
-  .project {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-  }
-  .project:disabled {
-    cursor: default;
   }
   h1 {
     margin: 0;

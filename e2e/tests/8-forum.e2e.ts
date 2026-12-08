@@ -1,16 +1,19 @@
 // Phase 8: the Forum, on a real git repository (e2e/forum-fixture.sh) read through the harness. Its page, /e2e/forum, is
-// the whole app on that one repository.
+// the whole app on that repository, with a second workspace on another and a third on a folder of repos.
 import { test, type Browser } from "@e2e-dev/web";
 import { expect } from "e2e";
 
 type Screen = Parameters<Parameters<typeof test>[1]>[0]["screen"];
 type App = Parameters<Parameters<typeof test>[1]>[0]["app"];
 
+const title = (browser: Browser) => browser.locator(".forum header h1");
+const switchTo = (browser: Browser, workspace: string) => browser.locator(".ws").filter({ hasText: workspace }).tap();
+
 async function openForum(app: App, browser: Browser, screen: Screen) {
   await app.open("/e2e/forum");
   await screen.getByRole("button", "Forum").tap();
   await expect(browser.locator(".forum")).toBeVisible();
-  await expect(screen.getByRole("button", "Project: harbor")).toBeVisible();
+  await expect(title(browser)).toContainText("harbor");
 }
 
 test("work with a worktree is a review; a branch nobody is on is only a branch", async ({ app, browser, screen }) => {
@@ -25,6 +28,43 @@ test("work with a worktree is a review; a branch nobody is on is only a branch",
   await expect(browser.locator(".forum ul").getByText("loose-idea")).toBeVisible();
   await expect(browser.locator(".forum ul").getByText("merged-one")).toHaveCount(0); // main has it already
   await expect(browser.locator(".forum ul").getByText("agent/T-1-auth")).toHaveCount(0);
+});
+
+test("the Forum shows the current workspace's project, and follows a switch", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  await switchTo(browser, "Quay");
+  await expect(title(browser)).toContainText("quay");
+  await expect(browser.locator(".forum header button")).toHaveCount(1); // Close: there's no project to pick
+  await switchTo(browser, "Docks"); // not a repo: the first inside it that git can read
+  await expect(title(browser)).toContainText("b-slip");
+  await switchTo(browser, "Harbor");
+  await expect(title(browser)).toContainText("harbor");
+  await expect(browser.locator(".forum ul").getByText("agent/T-1-auth")).toBeVisible();
+});
+
+test("a switch while GitHub is being asked asks for the new project as soon as that's done", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  // From here GitHub is asked for a project, and answers when let go
+  await browser.evaluate(() => {
+    const w = window as unknown as { __asked: string[]; __letGo: () => void; __e2eGitHub: (repo: string) => Promise<null> };
+    const held = new Promise<null>((r) => (w.__letGo = () => r(null)));
+    w.__asked = [];
+    w.__e2eGitHub = (repo) => (w.__asked.push(repo.slice(repo.lastIndexOf("/") + 1)), held);
+    return null;
+  });
+  const asked = () => browser.evaluate(() => (window as unknown as { __asked: string[] }).__asked);
+  await expect.poll(asked, { timeout: 20_000 }).toEqual(["harbor"]); // on the page's next look
+  await switchTo(browser, "Quay");
+  await expect(title(browser)).toContainText("quay");
+  expect(await asked()).toEqual(["harbor"]);
+  // Well before the look after that one, which would ask anyway
+  const after = await browser.evaluate(async () => {
+    const w = window as unknown as { __asked: string[]; __letGo: () => void };
+    w.__letGo();
+    await new Promise((r) => setTimeout(r, 500));
+    return w.__asked;
+  });
+  expect(after).toEqual(["harbor", "quay"]);
 });
 
 test("a review shows what the branch committed, what's uncommitted, and its commits", async ({ app, browser, screen }) => {
@@ -129,7 +169,12 @@ test("a task starts as a draft, and running it opens its agent in a worktree of 
   await expect(browser.locator(".side-term")).toBeHidden();
   await row("button").filter({ hasText: "Terminal" }).tap();
   await expect(browser.locator(".side-term")).toBeVisible();
-  await screen.getByRole("button", "Close the side terminal").tap();
+
+  // It's this project's: a switch to another closes it
+  await switchTo(browser, "Quay");
+  await expect(title(browser)).toContainText("quay");
+  await expect(browser.locator(".side-term")).toBeHidden();
+  await switchTo(browser, "Harbor");
 
   // It's a review now, under its task's title, saying what its agent is doing
   await browser.locator(".tabs [role=tab]").filter({ hasText: "Pull requests" }).tap();
@@ -277,7 +322,7 @@ const gitIn = (browser: Browser, cwd: string, args: string[]) =>
     },
     [cwd, args] as const,
   );
-const repoPath = (browser: Browser) => browser.evaluate(() => document.querySelector(".forum .project")!.getAttribute("title")!);
+const repoPath = (browser: Browser) => browser.evaluate(() => document.querySelector(".forum header h1")!.getAttribute("title")!);
 const mergeState = (browser: Browser, state: string) => browser.locator(`.merge-box [data-merge="${state}"]`);
 
 test("a branch that conflicts with main says where, and can't be merged", async ({ app, browser, screen }) => {

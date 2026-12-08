@@ -1,20 +1,33 @@
 import { expect, test } from "bun:test";
-import { agentOn, checkRows, checksSummary, checkState, reviewStatus, dirtyCount, mergeBlock, resolvePrompt, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
+import { agentOn, checkRows, checksSummary, checkState, reviewStatus, dirtyCount, mergeBlock, resolvePrompt, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProject, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
 
-test("a project is a repo's main checkout, however many of its worktrees are open", () => {
+test("the project is the workspace's repo, by its main checkout", () => {
   const repos = {
-    "/dev/app": { root: "/dev/app", main: "/dev/app" },
+    "/dev/app": { root: "/dev/app", main: "" },
     "/dev/app-feature": { root: "/dev/app-feature", main: "/dev/app" },
-    "/dev/lib/src": { root: "/dev/lib", main: "" }, // no main known: its own root
+    "/dev/lib/src": { root: "/dev/lib", main: "" },
   };
-  expect(forumProjects(["/dev/app-feature", "/dev/app", "/dev/lib/src"], repos)).toEqual([
-    { key: "/dev/app", name: "app" },
-    { key: "/dev/lib", name: "lib" },
-  ]);
+  const of = (folder: string) => forumProject([folder], repos).project;
+  expect(of("/dev/app")).toEqual({ key: "/dev/app", name: "app" });
+  expect(of("/dev/app-feature")).toEqual({ key: "/dev/app", name: "app" });
+  expect(of("/dev/lib/src")).toEqual({ key: "/dev/lib", name: "lib" });
 });
 
-test("folders that aren't git checkouts, or not looked at yet, aren't projects", () => {
-  expect(forumProjects(["/notes", "/unknown"], { "/notes": { root: "", main: "" } })).toEqual([]);
+test("a workspace that isn't a repo shows the first one inside it that git can read", () => {
+  const none = { root: "", main: "" };
+  const web = { root: "/work/web", main: "" };
+  const folders = ["/work", "/work/api", "/work/web", "/work/zoo"];
+  // Looked up one at a time, and nothing is said until one decides it
+  expect(forumProject(folders, {})).toEqual({ project: undefined, look: ["/work"] });
+  expect(forumProject(folders, { "/work": none })).toEqual({ project: undefined, look: ["/work", "/work/api"] });
+  // api is a worktree whose main checkout is gone, say. A later one known already doesn't jump the queue
+  expect(forumProject(folders, { "/work": none, "/work/web": web }).project).toBeUndefined();
+  expect(forumProject(folders, { "/work": none, "/work/api": none, "/work/web": web })).toEqual({ project: { key: "/work/web", name: "web" }, look: folders.slice(0, 3) });
+});
+
+test("no project, once every folder is known not to be a repo", () => {
+  expect(forumProject(["/notes"], { "/notes": { root: "", main: "" }, "/dev/app": { root: "/dev/app", main: "" } })).toEqual({ project: null, look: ["/notes"] });
+  expect(forumProject([], {})).toEqual({ project: null, look: [] });
 });
 
 test("heads and commits keep tabs in their subjects", () => {

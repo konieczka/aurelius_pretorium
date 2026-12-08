@@ -140,6 +140,7 @@ async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
         }
         "open_file" if in_fixtures(&s("path")) => json(crate::open_file(s("path")).await),
         "read_file" if in_fixtures(&s("path")) => json(crate::read_file(s("path")).await),
+        "find_repos" if in_fixtures(&s("root")) => json(crate::repos::find_repos(s("root")).await),
         "git" => {
             let args: Vec<String> = arg(&a, "args")?;
             if !in_fixtures(&s("cwd")) || !git_allowed(&args) {

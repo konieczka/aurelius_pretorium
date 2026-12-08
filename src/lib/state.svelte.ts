@@ -129,8 +129,8 @@ export async function refreshRepo(folder: string) {
   }
 }
 
-/** `refreshRepo`, unless `folder` was looked up in the last `ms`: for polls, which overlap (agents', Fleet's, the War
- * Table's), each running two or three git processes per folder. */
+/** `refreshRepo`, unless `folder` was looked up in the last `ms`: for polls, which overlap (agents', Fleet's, the
+ * Forum's), each running two or three git processes per folder. */
 export function refreshRepoIfStale(folder: string, ms: number) {
   if (Date.now() - (repoLookedAt[folder] ?? 0) >= ms) return refreshRepo(folder);
 }
