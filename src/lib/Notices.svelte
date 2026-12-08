@@ -43,7 +43,7 @@
     if (!mine() || onScreen(id)) return;
     const home = ws.all.find((m) => tabsIn(m.id).some((t) => t.id === id));
     const t = home && tabsIn(home.id).find((t) => t.id === id);
-    if (!home || t?.kind !== "term") return; // no workspace has its tab: nowhere to jump to
+    if (!home || t?.kind !== "term") return; // no workspace has its tab: left to Fleet
     const s = shells.all[id];
     const agent = s?.agent ?? t.agent ?? "";
     const n: Notice = { key: ++keys, tab: id, ws: home.id, cue, agent, label: t.name || cleanTitle(s?.title ?? "", s?.cwd || t.cwd, agent), left: LIFE };

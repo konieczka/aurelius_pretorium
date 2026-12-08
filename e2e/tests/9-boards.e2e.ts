@@ -1,6 +1,6 @@
-// Phase 9: boards, a workspace's arrangements of panes. On the War Table's page (/e2e/war): the whole app on three
+// Phase 9: boards, a workspace's arrangements of panes. On /e2e/app: the whole app on three
 // workspaces, One, Two and Three, each with a Claude tab (t1, t2, t3), seeded in the storage format from before boards,
-// so it also covers their migration to one board "Main" each.
+// so it also covers their migration to one board "Main" each. Also the Forum standing in for the panes.
 import { test, type Browser } from "@e2e-dev/web";
 import { expect } from "e2e";
 
@@ -22,7 +22,7 @@ const stored = (browser: Browser) =>
 
 type App = Parameters<Parameters<typeof test>[1]>[0]["app"];
 /** Open the page and wait for the app on it (it loads after the page, once Tauri's calls are mocked). */
-async function open(app: App, browser: Browser, url = "/e2e/war") {
+async function open(app: App, browser: Browser, url = "/e2e/app") {
   await app.open(url);
   await expect(browser.locator(".ws.active")).toBeVisible();
 }
@@ -62,7 +62,7 @@ test("boards are added, switched, renamed and kept, panes moved between them", a
   await browser.keyboard.press("Enter");
   await expect.poll(() => pills(browser)).toEqual({ all: ["Main", "Review"], shown: "Review" });
 
-  await open(app, browser, "/e2e/war?keep"); // a reload: the boards, the one shown and its panes come back
+  await open(app, browser, "/e2e/app?keep"); // a reload: the boards, the one shown and its panes come back
   await expect.poll(() => pills(browser)).toEqual({ all: ["Main", "Review"], shown: "Review" });
   await expect.poll(async () => (await stored(browser)).Review).toContain("t1");
 });
@@ -139,4 +139,24 @@ test("the overview moves a pane between boards of its workspace, not to another 
   await dragPane(browser, ["One", "Main"], ["One", "Board 2"]);
   await expect.poll(async () => (await stored(browser))["Board 2"]).toContain("t1");
   await expect.poll(async () => (await stored(browser)).Main).not.toContain("t1");
+});
+
+test("the Forum stands in for the panes, from the top bar, taking turns with the other views", async ({ app, browser, screen }) => {
+  await open(app, browser);
+  await screen.getByRole("button", "Forum").tap();
+  await expect(browser.locator(".forum")).toBeVisible();
+  await expect(screen.getByRole("button", "Forum")).toHaveAttribute("aria-pressed", "true");
+  await expect(browser.locator("main")).toBeHidden(); // the panes are away
+  await screen.getByRole("button", "Close the Forum").tap();
+  await expect(browser.locator(".forum")).toBeHidden();
+  await expect(browser.locator("main")).toBeVisible();
+
+  await screen.getByRole("button", "Forum").tap();
+  await screen.getByRole("button", "Usage").tap();
+  await expect(browser.locator(".forum")).toBeHidden();
+  await expect(browser.locator(".drawer")).toBeVisible(); // Usage opens in the drawer, beside the panes
+  await expect(browser.locator("main")).toBeVisible();
+  await screen.getByRole("button", "Forum").tap(); // and the other way round
+  await expect(browser.locator(".drawer")).toBeHidden();
+  await expect(browser.locator(".forum")).toBeVisible();
 });

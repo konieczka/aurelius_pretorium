@@ -7,12 +7,11 @@ import { disposeBrowser, focusAddress } from "./Browser.svelte";
 import { hasPreview, isDrawing } from "./media";
 import { closeUsage } from "./usageView.svelte";
 import { closeSkills } from "./skillsView.svelte";
-import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 import { shells } from "./agents.svelte";
 
-/** Opening a tab brings the panes back from the Usage, Skills or War Table view. */
-const closeViews = () => (closeUsage(), closeSkills(), closeWar(), closeForum());
+/** Opening a tab brings the panes back from the Usage, Skills or Forum view. */
+const closeViews = () => (closeUsage(), closeSkills(), closeForum());
 
 // localStorage is shared by all windows of the app.
 export const store = {
@@ -130,8 +129,8 @@ export async function refreshRepo(folder: string) {
   }
 }
 
-/** `refreshRepo`, unless `folder` was looked up in the last `ms`: for polls, which overlap (agents', Fleet's, the War
- * Table's), each running two or three git processes per folder. */
+/** `refreshRepo`, unless `folder` was looked up in the last `ms`: for polls, which overlap (agents', Fleet's, the
+ * Forum's), each running two or three git processes per folder. */
 export function refreshRepoIfStale(folder: string, ms: number) {
   if (Date.now() - (repoLookedAt[folder] ?? 0) >= ms) return refreshRepo(folder);
 }

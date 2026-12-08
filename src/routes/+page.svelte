@@ -34,10 +34,9 @@
   import GalleyIcon from "$lib/GalleyIcon.svelte";
   import Drawer from "$lib/Drawer.svelte";
   import { DRAWER_W, DRAWER_WIDE_W, drawer, drawerOpen, inDrawer, closeDrawerView } from "$lib/drawerView.svelte";
-  import WarTable from "$lib/WarTable.svelte";
-  import { closeDock, closeWar, toggleWar, war } from "$lib/warView.svelte";
-  import { closeForum, forum } from "$lib/forumView.svelte";
+  import { closeDock, closeForum, dock, forum } from "$lib/forumView.svelte";
   import Forum from "$lib/Forum.svelte";
+  import SideTerminal from "$lib/SideTerminal.svelte";
   import { toggleSettings } from "$lib/settingsView.svelte";
   import {
     app, activeTab, closeTab, deleteSelected, forgetFolder, clipFile, paste, undoTree, newTerminal, newNote, newCanvas, moveFocus, noteFocus, showHints, openBrowser, refreshRepo, repoKey, scopeDir, setFollow, setPreset, setScope, startCreate, toggleFleet, toggleSidebar,
@@ -113,7 +112,7 @@
       hintTimer = setTimeout(() => showHints(true), 500);
     } else if (!k.startsWith("arrow")) hideHints();
     // Typing into a pane hands ⌘Z back to it. Programmatic focus (a tab mounting) deliberately doesn't.
-    if (!e.metaKey && !e.ctrlKey && (e.target as Element).closest?.("main")) app.treeFocused = false;
+    if (!e.metaKey && !e.ctrlKey && (e.target as Element).closest?.(".stage")) app.treeFocused = false;
     // Tree undo/delete/cut/copy/paste only when the sidebar has focus; otherwise ⌘Z belongs to the editor/terminal.
     if (app.treeFocused && isShown("files") && !(e.target as Element).closest?.("input, textarea") && (e.metaKey || e.ctrlKey) && !e.shiftKey && ["z", "x", "c", "v", "backspace"].includes(k)) {
       const p = app.selectedPath;
@@ -154,9 +153,7 @@
       k === "m" && e.shiftKey ? toggleMcp :
       k === "a" && e.shiftKey ? toggleAgents :
       k === "j" && e.shiftKey ? toggleFleet :
-      k === "y" && e.shiftKey ? toggleWar :
-      k === "w" && (war.open || forum.open) && war.dock ? closeDock :
-      k === "w" && war.open ? closeWar :
+      k === "w" && dock.shell && (forum.open || document.activeElement?.closest(".side-term")) ? closeDock :
       k === "w" && forum.open ? closeForum :
       // ⌥⌘0…5: Custom, then the layout presets (by key position: ⌥ turns the digits into other characters)
       e.altKey && /^Digit[0-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1] ?? "custom") :
@@ -284,10 +281,15 @@
         {/each}
       </div>
     </aside>
-    <!-- The War Table and Forum stand in for the panes; they stay mounted (terminals keep running). The other views open in the drawer beside them. -->
-    <main class:away={war.open || forum.open} onpointerdown={() => (app.treeFocused = false)}><Board /></main>
+    <!-- The Forum stands in for the panes; they stay mounted (terminals keep running). The other views open in the drawer beside them. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="stage" onpointerdown={() => (app.treeFocused = false)}>
+      <main class:away={forum.open}><Board /></main>
+      {#if forum.open}<Forum />{/if}
+      <!-- Not an #if: its prop would turn null under it as it closes -->
+      {#each dock.shell ? [dock.shell] : [] as shell}<SideTerminal {shell} />{/each}
+    </div>
     {#if drawerOpen()}<Drawer />{/if}
-    {#if war.open}<WarTable />{:else if forum.open}<Forum />{/if}
     </div>
   <QuickPick />
   <BoardsOverview />
@@ -507,9 +509,16 @@
     background: var(--gold-soft);
     box-shadow: inset 0 0 0 1px var(--gold-ring);
   }
-  main {
+  .stage {
     grid-column: 3;
     grid-row: 2;
+    display: flex;
+    gap: var(--gap);
+    min-width: 0;
+    min-height: 0;
+  }
+  main {
+    flex: 1;
     position: relative;
     min-width: 0;
     min-height: 0;

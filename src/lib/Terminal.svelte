@@ -46,9 +46,6 @@
   // The shell itself lives in the backend under the tab id and outlives this window too (reload, workspace moved).
   type Entry = { term: Terminal; fit: FitAddon; host: HTMLDivElement; chan: Channel<ArrayBuffer>; ready: boolean; send: (data: string) => void };
   const entries = new Map<string, Entry>();
-  // Where a terminal is mounted, latest last: the War Table's side terminal borrows one a hidden pane still holds,
-  // and hands it back when it lets go
-  const mounts = new Map<string, HTMLElement[]>();
   // A view out of sight this long is let go (its xterm, WebGL context, and the output sent to it), the shell kept:
   // showing it again replays the backend's recent output. WebKit keeps only ~16 WebGL contexts live.
   const RELEASE_MS = 5 * 60_000;
@@ -163,7 +160,7 @@
     return (await filesIn(tabId, [path]).catch(() => [null]))[0];
   }
 
-  function create(tabId: string, cwd: string, container: HTMLElement, own?: L.Tab): Entry {
+  function create(tabId: string, cwd: string, container: HTMLElement): Entry {
     const host = document.createElement("div");
     host.className = "term-host";
     container.appendChild(host);
@@ -211,7 +208,7 @@
         if (spawned) reports.delete(id);
         else if (reports.has(id)) e.send(themeReport()); // the theme may have changed while no view was attached
         // A fresh shell for a tab that had an agent running: start it again.
-        const t = L.findTab(app.board, id) ?? own; // or a tab of another workspace, opened beside the War Table
+        const t = L.findTab(app.board, id);
         const agent = spawned && !pending.has(id) && t && (await relaunchCommand(t));
         const data = pending.get(id) ?? (agent ? agent + "\r" : "");
         if (data) pending.delete(id), write(data);
@@ -240,8 +237,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
 
-  // `tab`: its tab, when it isn't in this workspace's layout (to start its agent again in a fresh shell)
-  let { tabId, cwd, tab }: { tabId: string; cwd: string; tab?: L.Tab } = $props();
+  let { tabId, cwd }: { tabId: string; cwd: string } = $props();
   let el: HTMLDivElement;
 
   $effect(() => {
@@ -249,27 +245,15 @@
     releasing.delete(tabId);
     const existing = entries.get(tabId);
     if (existing) el.appendChild(existing.host);
-    const e = existing ?? create(tabId, untrack(() => cwd), el, untrack(() => tab)); // cwd follows `cd`: that mustn't re-run this (and grab focus)
-    const at = mounts.get(tabId) ?? [];
-    mounts.set(tabId, [...at, el]);
+    const e = existing ?? create(tabId, untrack(() => cwd), el); // cwd follows `cd`: that mustn't re-run this (and grab focus)
     e.term.focus();
     const ro = new ResizeObserver(() => el.clientWidth && e.fit.fit());
     ro.observe(el);
     return () => {
       ro.disconnect();
-      const rest = (mounts.get(tabId) ?? []).filter((m) => m !== el);
-      if (rest.length) mounts.set(tabId, rest);
-      else {
-        mounts.delete(tabId);
-        const id = tabId;
-        releasing.set(id, setTimeout(() => entries.get(id) === e && !mounts.has(id) && disposeTerm(id, false), RELEASE_MS));
-      }
-      // Back to where it was before it was borrowed
-      const back = rest.at(-1);
-      if (back && e.host.parentElement === el && entries.get(tabId) === e) {
-        back.appendChild(e.host);
-        if (back.clientWidth) e.fit.fit();
-      }
+      if (e.host.parentElement !== el) return; // closed, or already in the pane its tab moved to
+      const id = tabId;
+      releasing.set(id, setTimeout(() => entries.get(id) === e && disposeTerm(id, false), RELEASE_MS));
     };
   });
 </script>

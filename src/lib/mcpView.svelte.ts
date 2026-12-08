@@ -5,7 +5,6 @@ import { closeUsage } from "./usageView.svelte";
 import { closeSkills } from "./skillsView.svelte";
 import { closeAgents } from "./agentsView.svelte";
 import { closeSettings } from "./settingsView.svelte";
-import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 
 // The MCP view opens in the right drawer, beside the panes, taking turns with the other drawer views. Per window, not saved.
@@ -25,7 +24,7 @@ export const mcp = $state({
 
 export function toggleMcp() {
   mcp.open = !mcp.open;
-  if (mcp.open) (closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeWar(), closeForum());
+  if (mcp.open) (closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeForum());
   else closeMcp();
 }
 export const closeMcp = () => {

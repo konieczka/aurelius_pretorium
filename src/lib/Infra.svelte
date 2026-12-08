@@ -3,8 +3,8 @@
   import { app, onScreen } from "./state.svelte";
   import { shells } from "./agents.svelte";
 
-  export type Listener = { pid: number; ports: number[]; name: string; args: string; cwd: string; root: string; kind: "project" | "service" | "system"; tab: string | null };
-  export type Container = { id: string; name: string; image: string; state: string; status: string; ports: { host: number; inner: number }[]; project: string; service: string; root: string; dir: string };
+  type Listener = { pid: number; ports: number[]; name: string; args: string; cwd: string; root: string; kind: "project" | "service" | "system"; tab: string | null };
+  type Container = { id: string; name: string; image: string; state: string; status: string; ports: { host: number; inner: number }[]; project: string; service: string; root: string; dir: string };
   export type Recipe = { dir: string; name: string; command: string; kind: "script" | "compose" | "just" | "make" };
   type Scan = { listeners: Listener[]; containers: Container[]; docker: "ok" | "down" | "missing" };
 

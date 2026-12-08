@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::stats::SKIP_DIRS;
+/// Dependency and build folders.
+const SKIP_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "out", "vendor", "__pycache__", "venv", ".venv", "Pods", "DerivedData"];
 
 /// How far below the folder to look. Deeper than this, a repo is someone's vendored checkout, not a project.
 const DEPTH: usize = 3;

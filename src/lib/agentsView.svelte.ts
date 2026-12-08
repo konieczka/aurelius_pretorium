@@ -6,7 +6,6 @@ import { closeUsage } from "./usageView.svelte";
 import { closeSkills } from "./skillsView.svelte";
 import { closeSettings } from "./settingsView.svelte";
 import { closeMcp } from "./mcpView.svelte";
-import { closeWar } from "./warView.svelte";
 import { closeForum } from "./forumView.svelte";
 
 // The Agents view opens in the right drawer, beside the panes, taking turns with the other drawer views. Per window,
@@ -27,7 +26,7 @@ export const agents = $state({
 
 export function toggleAgents() {
   agents.open = !agents.open;
-  if (agents.open) (closeUsage(), closeSkills(), closeSettings(), closeMcp(), closeWar(), closeForum());
+  if (agents.open) (closeUsage(), closeSkills(), closeSettings(), closeMcp(), closeForum());
 }
 export const closeAgents = () => (agents.open = false);
 

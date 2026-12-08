@@ -9,6 +9,7 @@
   import { providerName } from "./usageStats";
   import { app, ownerOf, refreshRepo, refreshRepoIfStale, reviewFolder } from "./state.svelte";
   import { popupMenu } from "./contextMenu";
+  import { closeDock, dock, openDock } from "./forumView.svelte";
   import { boardTabs, boardWindow, placeOfTab, showTab, windowNumber, ws } from "./workspaces.svelte";
 
   // The sidebar's Fleet mode: every coding agent, in every workspace and window, by project.
@@ -29,10 +30,13 @@
   const count = (s: Status) => rows.filter((r) => r.status === s).length;
   const tally = (rs: Row[]) => STATUSES.map((s) => [s, rs.filter((r) => r.status === s).length] as const).filter(([, n]) => n);
 
+  /** Its terminal: where its tab is, or beside the page if it has none. */
+  const open = (r: Row) => (r.ws ? showTab(r.ws, r.id) : openDock({ id: r.id, agent: r.agent, cwd: r.cwd, label: r.label }));
+
   async function rowMenu(e: MouseEvent, r: Row) {
     e.preventDefault();
     await popupMenu([
-      ...(r.ws ? [{ text: "Go to Terminal", action: () => showTab(r.ws!, r.id) }] : []),
+      { text: r.ws ? "Go to Terminal" : "Open Terminal", action: () => open(r) },
       { text: "Review Changes", action: () => reviewFolder(r.cwd) },
     ]);
   }
@@ -57,7 +61,7 @@
     return { title: r.label || (p ? providerName[p] : r.agent), sub: r.label && p ? providerName[p] : "" };
   };
   function where(r: Row) {
-    if (!r.ws) return { text: "Detached", hint: "No workspace has this terminal's tab any more; its shell is still running" };
+    if (!r.ws) return { text: "Detached", hint: "No workspace has a tab for it: opens in the side terminal" };
     const elsewhere = r.board ? boardWindow(r.board) : "";
     const hint = elsewhere ? `Open in Window ${windowNumber(elsewhere)}` : r.ws === ws.active ? "This workspace" : ws.open.includes(r.ws) ? "Open in this window" : "Not open: jumping opens it here";
     return { text: placeOfTab(r.ws, r.id, r.board ?? undefined), hint };
@@ -79,7 +83,9 @@
   }
 
   async function end(r: Row) {
-    if (await ask(`End the detached ${name(r).title} terminal? Its agent is stopped.`, { kind: "warning" })) invoke("pty_kill", { id: r.id });
+    if (!(await ask(`End the detached ${name(r).title} terminal? Its agent is stopped.`, { kind: "warning" }))) return;
+    if (dock.shell?.id === r.id) closeDock();
+    invoke("pty_kill", { id: r.id });
   }
 </script>
 
@@ -113,7 +119,7 @@
           <!-- The whole row jumps to the terminal: a button laid over it, under the End button -->
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div class="row {r.status}" class:prompt={r.asking} title={hint(r)} oncontextmenu={(e) => rowMenu(e, r)}>
-            {#if r.ws}<button class="main" onclick={() => r.ws && showTab(r.ws, r.id)} aria-label="Go to {n.title} in {w.text}"></button>{/if}
+            <button class="main" onclick={() => open(r)} aria-label={r.ws ? `Go to ${n.title} in ${w.text}` : `Open ${n.title} in the side terminal`}></button>
             <span class="mark">
               {#if agentProvider[r.agent]}<ProviderIcon provider={agentProvider[r.agent]} size={13} />{/if}
             </span>

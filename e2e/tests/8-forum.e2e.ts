@@ -148,7 +148,7 @@ test("a task starts as a draft, and running it opens its agent in a worktree of 
   await browser.locator(".box [role=option]").filter({ hasText: "Claude" }).tap();
 
   // The terminal opens beside the page, in the new worktree, and the agent is told to read its prompt
-  await expect(browser.locator(".war-dock")).toBeVisible();
+  await expect(browser.locator(".side-term")).toBeVisible();
   await expect.poll(() => typed(browser)).toContain(`claude "$(cat '`);
   await expect.poll(() => typed(browser)).toContain("prompt.md");
   const shell = (await shellOpened(browser))!;
@@ -166,15 +166,34 @@ test("a task starts as a draft, and running it opens its agent in a worktree of 
 
   // Closing the side terminal leaves the run going, and it opens again
   await screen.getByRole("button", "Close the side terminal").tap();
-  await expect(browser.locator(".war-dock")).toBeHidden();
+  await expect(browser.locator(".side-term")).toBeHidden();
   await row("button").filter({ hasText: "Terminal" }).tap();
-  await expect(browser.locator(".war-dock")).toBeVisible();
+  await expect(browser.locator(".side-term")).toBeVisible();
 
   // It's this project's: a switch to another closes it
   await switchTo(browser, "Quay");
   await expect(title(browser)).toContainText("quay");
-  await expect(browser.locator(".war-dock")).toBeHidden();
+  await expect(browser.locator(".side-term")).toBeHidden();
+
+  // From there it opens in Fleet, beside the panes (it has no tab), and stays through a switch
+  await screen.getByRole("button", "Close the Forum").tap();
+  await setShell(browser, shell.id, shell.cwd, { asking: "approval" });
+  await browser.keyboard.press("Shift+Meta+j");
+  await browser.locator(".fleet .row .main").tap();
+  await expect(browser.locator(".side-term")).toContainText("Waiting for your approval");
+  await expect(browser.locator("main")).toBeVisible();
+  expect((await shellOpened(browser))!.id).toBe(shell.id);
+  await setShell(browser, "stray", "/e2e/stray", { agent: "codex", busy: true }); // another one takes its place
+  await screen.getByRole("button", "Open Codex in the side terminal").tap();
+  await expect(browser.locator(".side-term")).toContainText("Working");
+  await expect.poll(async () => (await shellOpened(browser))!.id).toBe("stray");
   await switchTo(browser, "Harbor");
+  await expect(browser.locator(".side-term")).toBeVisible();
+  await browser.locator(".side-term .xterm-screen").tap();
+  await browser.keyboard.press("Meta+w");
+  await expect(browser.locator(".side-term")).toBeHidden();
+  await setShell(browser, shell.id, shell.cwd, {});
+  await screen.getByRole("button", "Forum").tap();
 
   // It's a review now, under its task's title, saying what its agent is doing
   await browser.locator(".tabs [role=tab]").filter({ hasText: "Pull requests" }).tap();
@@ -245,7 +264,7 @@ test("a comment on a line stays, and goes to the agent on its branch", async ({ 
   // No agent is on it: sending starts one, in a worktree for the branch, told what was said
   await browser.locator(".review .title button").filter({ hasText: "Start agent with comments" }).tap();
   await browser.locator(".box [role=option]").filter({ hasText: "Claude" }).tap();
-  await expect(browser.locator(".war-dock")).toBeVisible();
+  await expect(browser.locator(".side-term")).toBeVisible();
   await lastTyped(browser, `claude "$(cat '`);
   const shell = (await shellOpened(browser))!;
   expect(shell.cwd).toMatch(/harbor-loose-idea$/);
@@ -366,7 +385,7 @@ test("a task whose agent has committed nothing has nothing to merge", async ({ a
   const row = (more = "") => inRow(browser, "Full loop", more);
   await row("button").filter({ hasText: "Run" }).tap();
   await browser.locator(".box [role=option]").filter({ hasText: "Claude" }).tap();
-  await expect(browser.locator(".war-dock")).toBeVisible();
+  await expect(browser.locator(".side-term")).toBeVisible();
   const shell = (await shellOpened(browser))!;
   await setShell(browser, shell.id, shell.cwd, { busy: true });
   await expect(row("[data-status]")).toHaveText("Working");

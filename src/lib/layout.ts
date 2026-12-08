@@ -256,7 +256,7 @@ type Raw = any;
 const str = (v: unknown) => typeof v === "string";
 export const isTab = (t: Raw): t is Tab =>
   !!t && str(t.id) && (t.kind === "term" ? str(t.cwd) : t.kind === "web" ? str(t.url) : t.kind === "db" ? str(t.name) && str(t.target?.engine) && str(t.target?.root) : (t.kind === "file" || t.kind === "diff") && str(t.path));
-const retired = (t: Raw) => t?.kind === "war"; // the War Table, now a view of its own (like Usage)
+const retired = (t: Raw) => t?.kind === "war"; // the War Table, since removed: without this, a board stored with one would be dropped whole
 
 /** A stored board, cleaned: tabs of kinds that are gone dropped, sizes and preset checked. Null if it isn't one. */
 export function readBoard(b: Raw): Board | null {
