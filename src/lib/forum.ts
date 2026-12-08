@@ -10,14 +10,15 @@ export type ForumProject = { key: string; name: string };
 
 type RepoLook = { root: string; main: string };
 
-/** The git projects among `folders`, one each however many worktrees are open, by name. `repos` has what's known so far:
- * a folder not looked at yet, or not a git checkout, isn't a project. */
-export function forumProjects(folders: string[], repos: Record<string, RepoLook | undefined>): ForumProject[] {
-  const keys = new Set(folders.flatMap((f) => {
-    const r = repos[f];
-    return r?.root ? [r.main || r.root] : [];
-  }));
-  return [...keys].map((key) => ({ key, name: key.slice(key.lastIndexOf("/") + 1) })).sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+/** The git project of the workspace on `folder`: its repo's main checkout, whichever worktree is open. A folder that isn't
+ * in a repo shows the first of the repos inside it (`inner`). `repos` has what's known so far: none until it's looked up. */
+export function forumProject(folder: string, inner: string[], repos: Record<string, RepoLook | undefined>): ForumProject | undefined {
+  const own = repos[folder];
+  // Only those inside: just after a switch, `inner` can still be the last workspace's
+  const r = own && !own.root ? repos[inner.find((i) => i.startsWith(folder + "/")) ?? ""] : own;
+  if (!r?.root) return undefined;
+  const key = r.main || r.root;
+  return { key, name: key.slice(key.lastIndexOf("/") + 1) };
 }
 
 /** A task, as the backend's store has it. */

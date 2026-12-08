@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The Forum's E2E page (see e2e/README.md): the whole app, on one workspace at a real git repository
-  // (VITE_E2E_FORUM_REPO, made by e2e/forum-fixture.sh). git and the Forum's records go to the harness; there are no
+  // The Forum's E2E page (see e2e/README.md): the whole app, on a workspace at a real git repository
+  // (VITE_E2E_FORUM_REPO, made by e2e/forum-fixture.sh) and another at `quay` beside it. git and the Forum's records go to the harness; there are no
   // terminals, so those commands are recorded in `window.__e2eCalls`, and shells' states come from `window.__e2eShells`.
   // Dev builds only: production renders nothing here.
   import { onMount, type Component } from "svelte";
@@ -13,9 +13,10 @@
     localStorage.clear();
     const pane = { id: "p1", type: "pane", tabs: [], active: 0 };
     const root = { id: "r1", type: "split", dir: "row", children: [pane], sizes: [1] };
-    localStorage.setItem("workspaces", JSON.stringify([{ id: "w1", name: "Harbor" }]));
+    localStorage.setItem("workspaces", JSON.stringify([{ id: "w1", name: "Harbor" }, { id: "w2", name: "Quay" }]));
     localStorage.setItem("ws:w1", JSON.stringify({ folder, root, focused: "p1" }));
-    localStorage.setItem("win:main", JSON.stringify({ open: ["w1"], active: "w1" }));
+    localStorage.setItem("ws:w2", JSON.stringify({ folder: folder.replace(/[^/]+$/, "quay"), root, focused: "p1" }));
+    localStorage.setItem("win:main", JSON.stringify({ open: ["w1", "w2"], active: "w1" }));
 
     const shells = ((window as unknown as { __e2eShells: unknown }).__e2eShells = {}) as Record<string, unknown>;
     const calls: { cmd: string; args: unknown }[] = ((window as unknown as { __e2eCalls: unknown[] }).__e2eCalls = []) as never;

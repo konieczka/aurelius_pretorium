@@ -1,5 +1,5 @@
 // Phase 8: the Forum, on a real git repository (e2e/forum-fixture.sh) read through the harness. Its page, /e2e/forum, is
-// the whole app on that one repository.
+// the whole app on that repository, with a second workspace on another.
 import { test, type Browser } from "@e2e-dev/web";
 import { expect } from "e2e";
 
@@ -10,7 +10,7 @@ async function openForum(app: App, browser: Browser, screen: Screen) {
   await app.open("/e2e/forum");
   await screen.getByRole("button", "Forum").tap();
   await expect(browser.locator(".forum")).toBeVisible();
-  await expect(screen.getByRole("button", "Project: harbor")).toBeVisible();
+  await expect(browser.locator(".forum h1")).toContainText("harbor");
 }
 
 test("work with a worktree is a review; a branch nobody is on is only a branch", async ({ app, browser, screen }) => {
@@ -25,6 +25,17 @@ test("work with a worktree is a review; a branch nobody is on is only a branch",
   await expect(browser.locator(".forum ul").getByText("loose-idea")).toBeVisible();
   await expect(browser.locator(".forum ul").getByText("merged-one")).toHaveCount(0); // main has it already
   await expect(browser.locator(".forum ul").getByText("agent/T-1-auth")).toHaveCount(0);
+});
+
+test("the Forum shows the current workspace's project, and follows a switch", async ({ app, browser, screen }) => {
+  await openForum(app, browser, screen);
+  const title = browser.locator(".forum header h1");
+  await browser.locator(".ws").filter({ hasText: "Quay" }).tap();
+  await expect(title).toContainText("quay");
+  await expect(browser.locator(".forum header button")).toHaveCount(1); // Close: there's no project to pick
+  await browser.locator(".ws").filter({ hasText: "Harbor" }).tap();
+  await expect(title).toContainText("harbor");
+  await expect(browser.locator(".forum ul").getByText("agent/T-1-auth")).toBeVisible();
 });
 
 test("a review shows what the branch committed, what's uncommitted, and its commits", async ({ app, browser, screen }) => {
@@ -277,7 +288,7 @@ const gitIn = (browser: Browser, cwd: string, args: string[]) =>
     },
     [cwd, args] as const,
   );
-const repoPath = (browser: Browser) => browser.evaluate(() => document.querySelector(".forum .project")!.getAttribute("title")!);
+const repoPath = (browser: Browser) => browser.evaluate(() => document.querySelector(".forum header h1")!.getAttribute("title")!);
 const mergeState = (browser: Browser, state: string) => browser.locator(`.merge-box [data-merge="${state}"]`);
 
 test("a branch that conflicts with main says where, and can't be merged", async ({ app, browser, screen }) => {

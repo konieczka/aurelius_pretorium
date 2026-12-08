@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The Forum tests' repository, made afresh each run: real git, nothing canned. `harbor` has a main branch, a branch with a
-# worktree (committed work, plus an uncommitted file), a branch with no worktree, and one already merged.
+# worktree (committed work, plus an uncommitted file), a branch with no worktree, and one already merged. `quay` is another
+# project, for a second workspace.
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)/fixtures/.forum"
 rm -rf "$root"
@@ -47,3 +48,7 @@ printf 'export const login = () => "signed in";\n' > src/auth.ts
 g add src/auth.ts
 g commit -q -m "Add the login"
 printf 'work in progress\n' > notes.txt
+
+g init -q -b main "$root/quay"
+cd "$root/quay"
+g commit -q --allow-empty -m "Start the quay"

@@ -1,20 +1,24 @@
 import { expect, test } from "bun:test";
-import { agentOn, checkRows, checksSummary, checkState, reviewStatus, dirtyCount, mergeBlock, resolvePrompt, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProjects, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
+import { agentOn, checkRows, checksSummary, checkState, reviewStatus, dirtyCount, mergeBlock, resolvePrompt, feedbackText, formatCheckLines, parseCheckLines, forumLists, forumProject, latestRun, parseCommits, parseHeads, parseShortstat, reanchor, taskPrompt, taskStatus, unsentComments, type Check, type Comment, type Head, type Run, type Task } from "./forum";
 
-test("a project is a repo's main checkout, however many of its worktrees are open", () => {
+test("the project is the workspace's repo, by its main checkout", () => {
   const repos = {
-    "/dev/app": { root: "/dev/app", main: "/dev/app" },
+    "/dev/app": { root: "/dev/app", main: "" },
     "/dev/app-feature": { root: "/dev/app-feature", main: "/dev/app" },
-    "/dev/lib/src": { root: "/dev/lib", main: "" }, // no main known: its own root
+    "/dev/lib/src": { root: "/dev/lib", main: "" },
   };
-  expect(forumProjects(["/dev/app-feature", "/dev/app", "/dev/lib/src"], repos)).toEqual([
-    { key: "/dev/app", name: "app" },
-    { key: "/dev/lib", name: "lib" },
-  ]);
+  expect(forumProject("/dev/app", [], repos)).toEqual({ key: "/dev/app", name: "app" });
+  expect(forumProject("/dev/app-feature", [], repos)).toEqual({ key: "/dev/app", name: "app" });
+  expect(forumProject("/dev/lib/src", [], repos)).toEqual({ key: "/dev/lib", name: "lib" });
 });
 
-test("folders that aren't git checkouts, or not looked at yet, aren't projects", () => {
-  expect(forumProjects(["/notes", "/unknown"], { "/notes": { root: "", main: "" } })).toEqual([]);
+test("a workspace that isn't a repo shows the first one inside it, never another workspace's", () => {
+  const repos = { "/work": { root: "", main: "" }, "/work/api": { root: "/work/api", main: "" }, "/work/web": { root: "/work/web", main: "" }, "/dev/app": { root: "/dev/app", main: "" } };
+  expect(forumProject("/work", ["/work/api", "/work/web"], repos)).toEqual({ key: "/work/api", name: "api" });
+  expect(forumProject("/work", ["/dev/app"], repos)).toBeUndefined();
+  expect(forumProject("/work", [], repos)).toBeUndefined();
+  expect(forumProject("/unknown", ["/unknown/x"], repos)).toBeUndefined();
+  expect(forumProject("", [], repos)).toBeUndefined();
 });
 
 test("heads and commits keep tabs in their subjects", () => {
