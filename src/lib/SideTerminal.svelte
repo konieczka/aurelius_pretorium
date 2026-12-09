@@ -1,15 +1,36 @@
 <script lang="ts">
-  import { GitCompare, GitBranch, MessageCircleQuestion, ShieldQuestion, X } from "@lucide/svelte";
+  import { FileText, GitCompare, GitBranch, MessageCircleQuestion, PanelsTopLeft, ShieldQuestion, X } from "@lucide/svelte";
   import { agentProvider, shells } from "./agents.svelte";
   import { fleetRows, fmtSpan, type Row, type Status } from "./fleet";
   import { app, reviewFolder } from "./state.svelte";
   import { providerName } from "./usageStats";
   import ProviderIcon from "./ProviderIcon.svelte";
   import Terminal, { disposeTerm } from "./Terminal.svelte";
-  import { closeDock, dock, setDockWidth, type Docked } from "./forumView.svelte";
+  import { closeDock, dock, setDockWidth, strategy, type Docked } from "./forumView.svelte";
+  import { blockLinks, renderMarkdown } from "./markdown";
+  import { currentStage } from "./strategy";
+  import { fail, openAsPane, resumeCard } from "./strategyActions";
 
   // The side terminal: the terminal of an agent with no tab, beside the Forum or the panes, to answer it from there.
+  // For a Strategy card's agent it also shows the card's path through the columns, and each step's note.
   let { shell }: { shell: Docked } = $props();
+
+  const card = $derived(shell.card ? strategy.board?.cards.find((c) => c.id === shell.card) : undefined);
+  const stages = $derived(card?.stages.filter((s) => s.state !== "queued") ?? []);
+  const current = $derived(card && currentStage(card));
+  let picked = $state<number | null>(null); // a stage before this one, its note shown over the terminal
+  $effect(() => {
+    void shell.id;
+    picked = null;
+  });
+  const note = $derived(picked === null ? null : stages.find((s) => s.id === picked));
+  let resuming = $state(false);
+  async function resume() {
+    if (!card || resuming) return;
+    resuming = true;
+    await resumeCard(app.workspace, card).catch(fail);
+    resuming = false;
+  }
 
   // Until its agent shows up (this terminal may be what starts it) there's only what it was opened with
   const row = $derived.by((): Row => {
@@ -50,29 +71,56 @@
         <div class="who">
           <span class="badge" style:color={provider ? `var(--usage-${provider})` : undefined}>{#if provider}<ProviderIcon {provider} size={15} />{/if}</span>
           <div class="name">
-            <b title={title(row)}>{title(row)}</b>
+            <b title={card?.title ?? title(row)}>{card?.title ?? title(row)}</b>
             <span class="state" class:hot={row.status === "attention"}>
               <span class="glyph {row.status}"></span>
               {#if row.asking === "approval"}<ShieldQuestion size={12} strokeWidth={1.75} />{:else if row.asking === "question"}<MessageCircleQuestion size={12} strokeWidth={1.75} />{/if}
-              {row.status === "attention" ? askText(row) : heading[row.status]}{#if row.since !== null}<span class="faint">· {fmtSpan(row.since)}</span>{/if}
+              {row.status === "attention" ? askText(row) : shell.idle ? "Not running" : heading[row.status]}{#if row.since !== null}<span class="faint">· {fmtSpan(row.since)}</span>{/if}
             </span>
           </div>
         </div>
         <p class="meta">
-          <span>Detached</span>
+          <span>{current?.columnName ?? "Detached"}</span>
           <span class="sep"></span>
-          <span title={row.cwd}>{base(repo?.root || row.cwd)}</span>
-          {#if repo?.branch}<span class="sep"></span><span class="br"><GitBranch size={11} strokeWidth={1.5} />{repo.branch}</span>{/if}
+          <span title={row.cwd}>{base(card?.repo || repo?.root || row.cwd)}</span>
+          {#if card}<span class="sep"></span><span class="br"><GitBranch size={11} strokeWidth={1.5} />{card.branch}</span>{:else if repo?.branch}<span class="sep"></span><span class="br"><GitBranch size={11} strokeWidth={1.5} />{repo.branch}</span>{/if}
         </p>
       {/key}
       <div class="acts">
+        {#if !shell.idle}<button type="button" class="icon-btn" onclick={() => openAsPane(shell)} title="Open as a pane: the panes come back, with this one among them" aria-label="Open as a pane"><PanelsTopLeft size={15} strokeWidth={1.5} /></button>{/if}
         <button type="button" class="icon-btn" onclick={() => reviewFolder(row.cwd)} title="Review its changes: Source Control shows its worktree" aria-label="Review its changes"><GitCompare size={15} strokeWidth={1.5} /></button>
         <button type="button" class="icon-btn" onclick={closeDock} title="Close the side terminal (⌘W)" aria-label="Close the side terminal"><X size={15} strokeWidth={1.5} /></button>
       </div>
     </header>
 
+    {#if stages.length > 1 || (stages.length && shell.idle)}
+      <div class="stops" role="tablist" aria-label="Steps">
+        {#each stages as s (s.id)}
+          {@const live = s.id === current?.id}
+          <button type="button" role="tab" class="stop" class:on={live ? picked === null : picked === s.id} class:done={s.state === "done"} class:problem={s.state === "problem"} aria-selected={live ? picked === null : picked === s.id} onclick={() => (picked = live ? null : s.id)}><i></i>{s.columnName}</button>
+        {/each}
+      </div>
+    {/if}
     <div class="core">
-      {#key id}<Terminal tabId={id} cwd={row.cwd} />{/key}
+      {#if !shell.idle}{#key id}<Terminal tabId={id} cwd={row.cwd} />{/key}{/if}
+      {#if note || shell.idle}
+        {@const s = note ?? current}
+        <div class="paper">
+          {#if s?.note}
+            <span class="file"><FileText size={13} strokeWidth={1.5} />{s.noteFile}{#if s.summary}<span class="sum">· {s.summary}</span>{/if}</span>
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (only stops links navigating the app) -->
+            <div class="md md-content" onclick={blockLinks}>{@html renderMarkdown(s.note)}</div>
+          {:else if s}
+            <p class="none">{s.columnName}'s agent left no note.</p>
+          {/if}
+          {#if shell.idle && !note}
+            <div class="gone">
+              <p>{agentProvider[row.agent] ? providerName[agentProvider[row.agent]] : row.agent} isn't running: the app was closed since, or its terminal was.</p>
+              <button type="button" class="resume" disabled={resuming} onclick={resume}>Resume {agentProvider[row.agent] ? providerName[agentProvider[row.agent]] : row.agent}</button>
+            </div>
+          {/if}
+        </div>
+      {/if}
     </div>
   </div>
 </aside>
@@ -281,6 +329,124 @@
   }
   .core :global(.term) {
     padding: 8px 0 0 12px;
+  }
+
+  /* A card's steps, as stops on a line */
+  .stops {
+    display: flex;
+    gap: 0;
+    padding: 0 10px 8px 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .stop {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    flex: none;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12.5px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .stop + .stop::before {
+    content: "";
+    width: 18px;
+    height: 1.5px;
+    margin: 0 3px 0 10px;
+    border-radius: 2px;
+    background: var(--border-strong);
+  }
+  .stop i {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--faint);
+  }
+  .stop.done i {
+    background: var(--diff-add-gutter);
+  }
+  .stop.problem i {
+    background: oklch(0.68 0.18 52);
+  }
+  .stop:hover {
+    color: var(--foreground);
+  }
+  .stop.on {
+    color: var(--foreground);
+    font-weight: 600;
+  }
+  .stop.on i {
+    box-shadow: 0 0 0 3px var(--gold-soft);
+  }
+  /* A step's note, over the terminal (which keeps running under it) */
+  .paper {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 20px 22px;
+    overflow-y: auto;
+    background: var(--surface);
+  }
+  .file {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted-foreground);
+    font: 11.5px var(--font-mono);
+  }
+  .sum {
+    overflow: hidden;
+    font-family: var(--font-sans);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .md {
+    max-width: 66ch;
+    font-size: 13.5px;
+    line-height: 1.6;
+  }
+  .none {
+    margin: 0;
+    color: var(--muted-foreground);
+  }
+  .gone {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    margin-top: auto;
+    padding: 14px;
+    border-radius: 12px;
+    background: color-mix(in oklch, var(--foreground) 4%, transparent);
+    color: var(--muted-foreground);
+    font-size: 12.5px;
+  }
+  .gone p {
+    margin: 0;
+  }
+  .resume {
+    height: 32px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .resume:disabled {
+    opacity: 0.5;
   }
   @media (prefers-reduced-motion: reduce) {
     .side-term,

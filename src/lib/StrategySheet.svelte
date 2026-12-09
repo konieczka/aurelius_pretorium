@@ -76,8 +76,9 @@
   {/if}
 {/snippet}
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="pop" role="dialog" aria-label={verb} tabindex="-1" onkeydown={key}>
+<svelte:window onkeydown={key} />
+
+<div class="pop" role="dialog" aria-label={verb} tabindex="-1">
   <div class="top">
     <h2>{verb}</h2>
     <button class="icon-btn" type="button" aria-label="Cancel" onclick={onclose}><X size={15} strokeWidth={1.5} /></button>
@@ -119,8 +120,7 @@
   {:else if col?.agent}
     <div class="field-row">
       <label class="lab" for="sheet-input">{col.ask || "Anything to add?"}</label>
-      <!-- svelte-ignore a11y_autofocus -->
-      <textarea id="sheet-input" class="field" rows="2" bind:value={input} autofocus={!!card}></textarea>
+      {#if card}<textarea id="sheet-input" class="field" rows="2" bind:value={input} use:autofocus></textarea>{:else}<textarea id="sheet-input" class="field" rows="2" bind:value={input}></textarea>{/if}
     </div>
     <div class="field-row">
       <span class="lab">Prompt <span class="mut">typed into {agentName(col.agent)} for you</span></span>

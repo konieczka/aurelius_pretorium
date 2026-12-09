@@ -243,6 +243,19 @@ function add(t: L.Tab, after = app.focused, spot?: L.Spot) {
   app.focused = t.id;
 }
 
+/** A pane for shell `id`, already running (a side terminal's): its agent comes along, and is started again on a reload. */
+export const adoptTerminal = (id: string, cwd: string, agent?: string) => add({ id, kind: "term", cwd, agent });
+
+/** Take tab `tabId` off this board without asking or ending its shell: something else ended it. */
+export function dropTab(tabId: string) {
+  const t = L.findTab(app.board, tabId);
+  if (!t) return;
+  dispose(t, false);
+  const next = L.remove(app.board, tabId);
+  if (app.focused === tabId) app.focused = next;
+  fixFocus();
+}
+
 /** A terminal after the focused pane (or at `spot`): in `cwd`, else where Source Control is (the focused pane's repo). */
 export const newTerminal = (cwd = scopeDir(), spot?: L.Spot) => add({ id: L.uid(), kind: "term", cwd }, undefined, spot);
 

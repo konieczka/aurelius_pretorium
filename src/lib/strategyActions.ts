@@ -1,14 +1,17 @@
 // What Strategy's buttons do beyond asking the backend: starting a column's agent in a terminal of its own, opening a card's
 // terminal beside the board, and answering its agent from the card.
 import { invoke } from "@tauri-apps/api/core";
+import { tick } from "svelte";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { agentProvider, shells, typeIntoAgent } from "./agents.svelte";
 import type { RepoSettings } from "./forum";
-import { openDock } from "./forumView.svelte";
+import { closeDock, openDock, type Docked } from "./forumView.svelte";
+import { adoptTerminal, dropTab } from "./state.svelte";
 import * as L from "./layout";
 import { currentStage, type Card, type StageStarted } from "./strategy";
 import { queueInput } from "./Terminal.svelte";
-import { taskLaunch } from "./taskLaunch";
+import { resumeCommand, taskLaunch, type Resume } from "./taskLaunch";
+import { boardOfTab, showTab } from "./workspaces.svelte";
 import { providerName, type Provider } from "./usageStats";
 
 export const fail = (e: unknown) => message(String(e), { kind: "error" });
@@ -33,22 +36,51 @@ export async function startStage(req: StartReq, card: Card | null) {
   const launcher = launchers.find((l) => l.agent === provider && l.command);
   if (!provider || !launcher) return void (await message(`${agentName(req.agent)} isn't installed.`)), null;
   const shellId = L.uid();
+  const old = card && currentStage(card)?.shellId;
   const r = await invoke<StageStarted>("strategy_start", { req: { ...req, shellId } });
   if (!r.promptPath) return r;
+  // The last agent's pane, if it was opened as one: its shell is gone, and a reload would start that agent again.
+  // shortcut: only a pane on this window's board, the usual place; one on another board stays until closed by hand.
+  if (old) dropTab(old);
   const setup = r.setup ? ((await invoke<RepoSettings>("repo_settings_get", { repo: r.card.repo }).catch(() => null))?.setupCmd ?? "") : "";
   const { command, steps } = taskLaunch(provider, launcher.command!, r.prompt, r.promptPath, setup);
   queueInput(shellId, command + "\r");
   typeIntoAgent(shellId, req.agent, steps);
-  openDock({ id: shellId, agent: req.agent, cwd: r.stage.dir, label: r.card.title });
+  openDock({ id: shellId, agent: req.agent, cwd: r.stage.dir, label: r.card.title, card: r.card.id });
   return r;
 }
 
-/** The card's terminal beside the board, if its shell is still there: opening one that isn't would start an empty shell. */
+/** The card's agent: its pane if it was opened as one, else its terminal beside the board. With no shell there (the app
+ * was restarted, say) the side terminal shows its notes and offers Resume: mounting a terminal would start an empty shell. */
 export function openCard(card: Card) {
   const s = currentStage(card);
-  if (!s?.shellId || !shells.all[s.shellId]) return false;
-  openDock({ id: s.shellId, agent: s.agent, cwd: s.dir || card.worktree, label: card.title });
-  return true;
+  if (!s?.shellId) return;
+  const pane = boardOfTab(s.shellId);
+  if (pane) return void showTab(pane.ws, s.shellId);
+  openDock({ id: s.shellId, agent: s.agent, cwd: s.dir || card.worktree, label: card.title, card: card.id, idle: !shells.all[s.shellId] });
+}
+
+/** Take the card's agent back to the session it was in, in the same shell, as a new run of the same stage. */
+export async function resumeCard(board: string, card: Card) {
+  const s = currentStage(card);
+  if (!s?.shellId) return;
+  const cwd = s.dir || card.worktree;
+  const session = await invoke<Resume | null>("agent_resume", { id: s.shellId }).catch(() => null);
+  const command = resumeCommand(s.agent, session, cwd);
+  if (!command) return void (await message(`${agentName(s.agent)} left no session to go back to. Start it again from the card.`));
+  await invoke("strategy_resume", { board, stage: s.id });
+  // A shell still there has its terminal already: typed into now. A fresh one types it when its terminal opens.
+  if (shells.all[s.shellId]) await invoke("pty_write", { id: s.shellId, data: command + "\r" });
+  else queueInput(s.shellId, command + "\r");
+  openDock({ id: s.shellId, agent: s.agent, cwd, label: card.title, card: card.id });
+}
+
+/** The side terminal's shell in a pane of its own. The dock lets go of its view first, or its cleanup would dispose the
+ * one the pane just took. Opening a pane brings the panes back in place of the page. */
+export async function openAsPane(d: Docked) {
+  closeDock();
+  await tick();
+  adoptTerminal(d.id, d.cwd, d.agent);
 }
 
 /** Allow or Deny the approval its agent shows, as the pane's header does: only if it's still the one the card showed. */

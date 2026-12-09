@@ -76,8 +76,12 @@
       if (seen.join() !== strategy.seen.join()) strategy.seen = seen;
     });
   });
+  $effect(() => {
+    strategy.board = board;
+  });
   $effect(() => () => {
     strategy.seen = [];
+    strategy.board = null;
   });
 
   // What git says beyond the backend's look: each card's size, and whether it conflicts with main (both kept by tips)
@@ -172,7 +176,7 @@
               <div class="slot">{k.delivers ? "Worktrees ready to merge go here" : k.agent ? `Drop a worktree here to start ${agentName(k.agent)} on it` : "Drop a worktree here"}</div>
             {/if}
             {#each cards as c (c.id)}
-              <StrategyCard card={c} state={states.get(c.id)!} cols={board.columns} color={colorOf(c.repo)} repoName={base(c.repo)} conflicted={!!conflicted[c.id]} ondrag={(e) => dragStart(e, { card: c }, c.title)} onsheet={(column) => (sheet = { card: c, column })} />
+              <StrategyCard card={c} look={states.get(c.id)!} cols={board.columns} color={colorOf(c.repo)} repoName={base(c.repo)} conflicted={!!conflicted[c.id]} ondrag={(e) => dragStart(e, { card: c }, c.title)} onsheet={(column) => (sheet = { card: c, column })} />
             {/each}
             {#if k.delivers && board.delivered.length}
               <div class="delivered">

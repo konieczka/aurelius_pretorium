@@ -1,13 +1,15 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import { ArrowLeft, ArrowRight, Check, MessageCircleQuestion, ShieldQuestion, TriangleAlert } from "@lucide/svelte";
   import { diffs, shells } from "./agents.svelte";
   import { dock } from "./forumView.svelte";
   import { fmtSpan } from "./fleet";
   import { backColumn, columnIndex, currentStage, nextColumn, type Card, type CardState, type Column } from "./strategy";
-  import { agentName, answer, openCard } from "./strategyActions";
+  import { app } from "./state.svelte";
+  import { agentName, answer, openCard, resumeCard, fail } from "./strategyActions";
 
   // A worktree on the board: what its agent is up to, and the one move that makes sense now.
-  let { card, state, cols, color, repoName, conflicted, ondrag, onsheet }: { card: Card; state: CardState; cols: Column[]; color: number; repoName: string; conflicted: boolean; ondrag: (e: DragEvent) => void; onsheet: (column: number) => void } = $props();
+  let { card, look, cols, color, repoName, conflicted, ondrag, onsheet }: { card: Card; look: CardState; cols: Column[]; color: number; repoName: string; conflicted: boolean; ondrag: (e: DragEvent) => void; onsheet: (column: number) => void } = $props();
 
   const stage = $derived(currentStage(card));
   const shellId = $derived(stage?.shellId ?? "");
@@ -16,34 +18,43 @@
   const next = $derived(nextColumn(cols, card.columnId));
   const back = $derived(backColumn(cols, card.columnId));
   const diff = $derived(diffs[card.worktree]);
-  const since = $derived(shell && (state.id === "working" || state.id === "your-turn") ? shell.since : stage?.reportedAt && (state.id === "done" || state.id === "problem") ? Date.now() - stage.reportedAt : null);
+  const since = $derived(shell && (look.id === "working" || look.id === "your-turn") ? shell.since : stage?.reportedAt && (look.id === "done" || look.id === "problem") ? Date.now() - stage.reportedAt : null);
   const selected = $derived(!!shellId && dock.shell?.id === shellId);
+
+  // With no agent running, whether it left a session to go back to
+  let resumable = $state(false);
+  $effect(() => {
+    const id = look.id === "no-agent" ? shellId : "";
+    resumable = false;
+    if (id) invoke<unknown>("agent_resume", { id }).then((r) => id === shellId && (resumable = !!r), () => {});
+  });
 
   // The one plain button, when there's no step forward or back
   const plain = $derived.by((): { text: string; go: () => void; primary?: boolean } | null => {
-    if (state.id === "approval" && shell?.answerable) return null; // Allow / Deny instead
-    if (state.id === "question" || state.id === "approval" || state.id === "your-turn") return { text: "Answer", go: () => openCard(card), primary: true };
-    if (state.id === "didnt-start" && col) return { text: "Start anyway", go: () => onsheet(col.id) };
-    if ((state.id === "no-agent" || state.id === "placed") && col?.agent && !col.delivers) return { text: `Start ${agentName(col.agent)}`, go: () => onsheet(col.id) };
+    if (look.id === "approval" && shell?.answerable) return null; // Allow / Deny instead
+    if (look.id === "question" || look.id === "approval" || look.id === "your-turn") return { text: "Answer", go: () => openCard(card), primary: true };
+    if (look.id === "no-agent" && resumable) return { text: `Resume ${agentName(stage!.agent)}`, go: () => resumeCard(app.workspace, card).catch(fail), primary: true };
+    if (look.id === "didnt-start" && col) return { text: "Start anyway", go: () => onsheet(col.id) };
+    if ((look.id === "no-agent" || look.id === "placed") && col?.agent && !col.delivers) return { text: `Start ${agentName(col.agent)}`, go: () => onsheet(col.id) };
     return null;
   });
-  const fwd = $derived(state.id === "done" && next ? next : null);
-  const rew = $derived(state.id === "problem" && back ? back : null);
+  const fwd = $derived(look.id === "done" && next ? next : null);
+  const rew = $derived(look.id === "problem" && back ? back : null);
   const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 </script>
 
-<article class="card {state.tone}" class:sel={selected} class:run={state.tone === "busy"} draggable="true" ondragstart={ondrag} aria-label={card.title}>
+<article class="card {look.tone}" class:sel={selected} class:run={look.tone === "busy"} draggable="true" ondragstart={ondrag} aria-label={card.title}>
   <div class="head">
     <span class="where"><span class="repo" style:--rc="var(--repo-{color || 1})"><i class="sq"></i>{repoName}</span><span class="br" title={card.worktree}>{card.branch}</span></span>
     <button class="open" type="button" onclick={() => openCard(card)} title={shell ? "Show its terminal" : undefined}>{card.title}</button>
   </div>
   <div class="say">
-    <span class="st" class:hot={state.tone === "hot"} class:ok={state.id === "done"}>
-      {#if state.id === "approval"}<ShieldQuestion size={13} strokeWidth={2} />{:else if state.id === "question"}<MessageCircleQuestion size={13} strokeWidth={2} />{:else if state.id === "done"}<Check size={13} strokeWidth={2.2} />{:else}<span class="gl {state.tone === 'busy' ? 'busy' : state.tone === 'hot' ? 'hot' : state.id === 'queued' ? 'wait' : ''}"></span>{/if}
-      {state.label}{#if since !== null}<time>{fmtSpan(since)}</time>{/if}
+    <span class="st" class:hot={look.tone === "hot"} class:ok={look.id === "done"}>
+      {#if look.id === "approval"}<ShieldQuestion size={13} strokeWidth={2} />{:else if look.id === "question"}<MessageCircleQuestion size={13} strokeWidth={2} />{:else if look.id === "done"}<Check size={13} strokeWidth={2.2} />{:else}<span class="gl {look.tone === 'busy' ? 'busy' : look.tone === 'hot' ? 'hot' : look.id === 'queued' ? 'wait' : ''}"></span>{/if}
+      {look.label}{#if since !== null}<time>{fmtSpan(since)}</time>{/if}
     </span>
-    {#if state.line}<span class="line" class:code={state.id === "approval" || state.id === "working"}>{state.line}</span>{/if}
-    {#if state.id === "approval" && shell?.answerable}
+    {#if look.line}<span class="line" class:code={look.id === "approval" || look.id === "working"}>{look.line}</span>{/if}
+    {#if look.id === "approval" && shell?.answerable}
       <div class="row"><button class="btn pri" type="button" onclick={() => answer(shellId, true)}>Allow</button><button class="btn" type="button" onclick={() => answer(shellId, false)}>Deny</button></div>
     {:else if plain}
       <div class="row"><button class="btn" class:pri={plain.primary} type="button" onclick={plain.go}>{plain.text}</button></div>
