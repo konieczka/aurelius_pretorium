@@ -156,12 +156,21 @@ pub fn cap_summary(s: &str) -> String {
     s.chars().take(SUMMARY_MAX).collect()
 }
 
+/// The command an agent reports with. A dev build names itself: the `pretorium` first on PATH is the installed app's.
+fn cli() -> String {
+    match crate::CLI_BIN.get() {
+        Some(bin) if cfg!(debug_assertions) => format!("\"{}\"", bin.join("pretorium").display()),
+        _ => "pretorium".into(),
+    }
+}
+
 /// What every prompt ends with, whatever its column says: how to hand the work on.
 fn fixed_text(stage: i64, note: &str) -> String {
+    let pretorium = cli();
     format!(
         "---\nWhen you're done, write what you did, and what the next step needs to know, to `.pretorium/strategy/{note}`. Then run:\n\n    \
-         pretorium stage done {stage} \"one line on how it went\"\n\nIf it can't be done as asked, write why in the same file and run \
-         `pretorium stage problem {stage} \"what's wrong\"` instead. Notes from earlier steps are in `.pretorium/strategy/`."
+         {pretorium} stage done {stage} \"one line on how it went\"\n\nIf it can't be done as asked, write why in the same file and run \
+         `{pretorium} stage problem {stage} \"what's wrong\"` instead. Notes from earlier steps are in `.pretorium/strategy/`."
     )
 }
 
