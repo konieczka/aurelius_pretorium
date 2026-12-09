@@ -589,6 +589,7 @@ Strategy (for the agents it starts: their prompt gives the stage's number)
   stage                The stage in this checkout, and its notes
   stage done N [TEXT]  Report stage N finished, once its note is written
   stage problem N TEXT Report that it can't be done as asked, and why
+  stage clean N        Delivery: remove the worktree and branch, once main has all their work
 
 Everywhere
   -R, --repo PATH      Another repository (default: the one you're in; also PRETORIUM_REPO)

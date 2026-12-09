@@ -5,7 +5,9 @@
   import { Check, Plus, Settings2, X } from "@lucide/svelte";
   import { agentProvider, refreshDiff, shells } from "./agents.svelte";
   import { conflictsWithMain } from "./forumGit";
-  import { closeForum, strategy } from "./forumView.svelte";
+  import { closeForum, dock, strategy } from "./forumView.svelte";
+  import { disposeTerm } from "./Terminal.svelte";
+  import { boardOfTab } from "./workspaces.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import { navRepos, repos } from "./repos.svelte";
   import { app } from "./state.svelte";
@@ -84,6 +86,21 @@
   $effect(() => () => {
     strategy.seen = [];
     strategy.board = null;
+  });
+
+  // A delivered card's agent has nothing left to do once it reported: ended when it's idle and out of sight (a pane, or the
+  // side terminal, is in sight), which ends its run too
+  $effect(() => {
+    void shells.polled;
+    const done = board?.delivered ?? [];
+    untrack(() => {
+      for (const k of done) {
+        const s = currentStage(k);
+        const sh = s?.shellId ? shells.all[s.shellId] : undefined;
+        if (!s?.shellId || !sh || s.state === "started" || sh.busy || sh.asking || dock.shell?.id === s.shellId || boardOfTab(s.shellId)) continue;
+        disposeTerm(s.shellId);
+      }
+    });
   });
 
   // What git says beyond the backend's look: each card's size, and whether it conflicts with main (both kept by tips)
@@ -178,7 +195,7 @@
           </div>
           <div class="list">
             {#if over === k.id}
-              <div class="slot on">{k.agent && !k.delivers ? `Drop to start ${agentName(k.agent)}` : "Drop to move it here"}</div>
+              <div class="slot on">{k.agent ? `Drop to ${k.delivers ? "deliver it with" : "start"} ${agentName(k.agent)}` : "Drop to move it here"}</div>
             {:else if !cards.length}
               <div class="slot">{k.delivers ? "Worktrees ready to merge go here" : k.agent ? `Drop a worktree here to start ${agentName(k.agent)} on it` : "Drop a worktree here"}</div>
             {/if}
@@ -500,10 +517,8 @@
     margin: 0;
     accent-color: var(--primary);
   }
+  /* Placed by its .anchor */
   .strategy :global(.pop) {
-    position: absolute;
-    z-index: 6;
-    top: 0;
     display: flex;
     flex-direction: column;
     gap: 16px;

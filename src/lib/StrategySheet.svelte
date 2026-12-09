@@ -1,10 +1,11 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
-  import { ChevronRight, X } from "@lucide/svelte";
+  import { Check as Tick, ChevronRight, TriangleAlert, X } from "@lucide/svelte";
+  import { checkRows, type Check, type RepoSettings } from "./forum";
   import { shells } from "./agents.svelte";
   import { mainBranch } from "./gitBranch";
   import ProviderIcon from "./ProviderIcon.svelte";
-  import { branchFor, columnIndex, currentStage, fillPrompt, handoff, promptText, type Board, type Card, type Column } from "./strategy";
+  import { branchFor, columnIndex, currentStage, fillPrompt, handoff, promptText, type Board, type Card, type Column, type DeliveryCheck } from "./strategy";
   import { agentName, fail, startStage } from "./strategyActions";
   import { agentProvider } from "./agents.svelte";
 
@@ -31,7 +32,24 @@
   const working = $derived(live && (live.busy || live.asking) ? agentName(stage!.agent) : "");
   let wait = $state(true); // with an agent still working: start this one when it's done, rather than stop it now
   const queue = $derived(!!working && wait);
-  const canStart = $derived(!!col?.agent && !col.delivers && (!!card || !!title.trim()));
+  // A delivery: what must hold first (checked again on Start), and what its agent will see to
+  let chk = $state<DeliveryCheck | null>(null);
+  let unpassed = $state<string[]>([]);
+  $effect(() => {
+    const k = col?.delivers ? card : null;
+    chk = null;
+    unpassed = [];
+    if (!k) return;
+    invoke<DeliveryCheck>("strategy_delivery_check", { board: at, card: k.id }).then(async (c) => {
+      if (col?.id !== picked) return;
+      chk = c;
+      const [settings, checks] = await Promise.all([invoke<RepoSettings>("repo_settings_get", { repo: k.repo }).catch(() => null), invoke<Check[]>("check_latest", { repo: k.repo }).catch(() => [] as Check[])]);
+      const rows = checkRows(settings?.checks ?? [], checks.filter((x) => x.branch === k.branch), c.tip, 0);
+      unpassed = rows.filter((r) => r.state !== "passed").map((r) => r.name);
+    }, fail);
+  });
+  const blocked = $derived(!!col?.delivers && !queue && (!chk || chk.rows.some((r) => !r.ok)));
+  const canStart = $derived(!!col?.agent && (col.delivers ? !!card && !blocked : !!card || !!title.trim()));
   const back = $derived(!!from && !!col && columnIndex(board.columns, col.id) < columnIndex(board.columns, from.id));
   const verb = $derived(card ? (from?.id === col?.id ? `Start ${col?.name} again` : `${back ? "Send back" : "Move"} to ${col?.name}`) : "New worktree");
 
@@ -45,7 +63,7 @@
     busy = true;
     try {
       const req = { board: at, card: card?.id ?? null, new: card ? null : { repo, name: title.trim() }, column: col.id, agent: col.agent, input: input.trim(), prompt: promptText(segs), queue };
-      if (await startStage(req, card)) onclose();
+      if (await startStage(req, card, col.delivers)) onclose();
     } catch (e) {
       fail(e);
     } finally {
@@ -125,8 +143,19 @@
       </div>
     </div>
   {/if}
-  {#if col?.delivers}
-    <p class="note">Delivery's agent can't be started from here yet: the card only moves.</p>
+  {#if col?.delivers && col.agent && card}
+    <div class="field-row">
+      <span class="lab">Before it merges <span class="mut">{agentName(col.agent)} works in the main checkout, and asks you before merging</span></span>
+      <ul class="checks">
+        {#if !chk}<li class="mut">Checking…</li>{/if}
+        {#each chk?.rows ?? [] as r (r.text)}<li class:no={!r.ok}>{#if r.ok}<Tick size={14} strokeWidth={2} />{:else}<X size={14} strokeWidth={2} />{/if}<span>{r.text}</span></li>{/each}
+        {#if chk?.conflicts.length}<li class="warn"><TriangleAlert size={14} strokeWidth={1.75} /><span>Conflicts with {chk.target} in {chk.conflicts.join(", ")}. {agentName(col.agent)} resolves them first.</span></li>{/if}
+        {#if unpassed.length}<li class="warn"><TriangleAlert size={14} strokeWidth={1.75} /><span>{unpassed.join(", ")} {unpassed.length > 1 ? "haven't" : "hasn't"} passed on this commit. {agentName(col.agent)} runs the checks before merging.</span></li>{/if}
+      </ul>
+    </div>
+  {/if}
+  {#if col?.delivers && !card}
+    <p class="note">A new worktree has nothing to deliver yet.</p>
   {:else if col?.agent}
     <div class="field-row">
       <label class="lab" for="sheet-input">{col.ask || "Anything to add?"}</label>
@@ -139,12 +168,39 @@
     </div>
   {/if}
   <div class="acts">
-    {#if canStart}<button class="btn pri big" type="button" disabled={busy} onclick={start}>{queue ? "Queue" : "Start"} {agentName(col.agent)}<kbd>⌘↩</kbd></button>{/if}
+    {#if canStart || (col?.delivers && col.agent && card)}<button class="btn pri big" type="button" disabled={busy || !canStart} onclick={start}>{queue ? "Queue" : "Start"} {agentName(col.agent)}<kbd>⌘↩</kbd></button>{/if}
     <button class="btn big" type="button" disabled={busy || (!card && !title.trim())} onclick={only}>{card ? "Move without starting" : "Create without starting"}</button>
   </div>
 </div>
 
 <style>
+  .checks {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--well);
+    font-size: 12.5px;
+    line-height: 1.45;
+    list-style: none;
+  }
+  .checks li {
+    display: flex;
+    gap: 8px;
+  }
+  .checks :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    color: var(--diff-add-gutter);
+  }
+  .checks .no :global(svg) {
+    color: var(--ember-tx);
+  }
+  .checks .warn :global(svg) {
+    color: oklch(0.68 0.15 75);
+  }
   .well {
     display: flex;
     flex-direction: column;

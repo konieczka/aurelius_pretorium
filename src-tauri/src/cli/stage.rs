@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{main_checkout, print_json, Args, Fail, Out};
+use crate::forum::gitops;
 use crate::forum::strategy::{self, StageFile};
 
 pub fn run(args: &Args) -> Out {
@@ -23,6 +24,16 @@ pub fn run(args: &Args) -> Out {
             }
             let (_, f) = report(&dirs, id, state, &summary)?;
             println!("Stage {id} ({}) is reported {}. Pretorium shows it on the board; the user decides what's next.", f.column, if state == "done" { "done" } else { "as having a problem" });
+            Ok(())
+        }
+        Some("clean") => {
+            let id = args.pos.get(1).and_then(|n| n.parse::<i64>().ok()).ok_or_else(|| Fail::Usage("which stage? pretorium stage clean <number from your prompt>".into()))?;
+            let (f, kept) = clean(&dirs, id)?;
+            println!("{} has all of {}'s work: removed the worktree {} and the branch.", f.target, f.branch, f.worktree);
+            if let Some(k) = kept {
+                println!("Its local files that git ignores (such as .env) are kept in {k}.");
+            }
+            println!("Now write your note, and report: pretorium stage done {id} \"one line on how it went\"");
             Ok(())
         }
         Some(s) => Err(Fail::Usage(format!("unknown command stage {s}"))),
@@ -67,20 +78,38 @@ fn show(args: &Args, dirs: &[PathBuf]) -> Out {
 /// Report stage `id` as `state` with `summary`, in whichever of `dirs` describes it. Refused for another stage's file
 /// (an agent from an earlier step, resumed), and until the stage's note is written: the next step reads it.
 fn report<'a>(dirs: &'a [PathBuf], id: i64, state: &str, summary: &str) -> Result<(&'a Path, StageFile), Fail> {
-    let found: Vec<(&PathBuf, StageFile)> = dirs.iter().filter_map(|d| strategy::read_stage(d).map(|f| (d, f))).collect();
-    let Some((dir, mut f)) = found.iter().find(|(_, f)| f.stage == id).cloned() else {
-        let here = found.iter().map(|(_, f)| f.stage.to_string()).collect::<Vec<_>>();
-        return Err(Fail::NotFound(match here.as_slice() {
-            [] => "There's no Strategy stage here. Only agents that Strategy starts have one.".into(),
-            _ => format!("Stage {id} isn't the one here (that's {}): the card has moved on, so this report would go to someone else's step.", here.join(" and ")),
-        }));
-    };
+    let (dir, mut f) = find(dirs, id)?;
     if strategy::read_note(dir, &f.note).trim().is_empty() {
         return Err(Fail::Error(format!("Write .pretorium/strategy/{} first: the next step reads it. Then report again.", f.note)));
     }
     f.state = state.into();
     f.summary = strategy::cap_summary(summary);
     strategy::write_stage(dir, &f).map_err(Fail::Error)?;
+    Ok((dir, f))
+}
+
+/// Remove a delivery's worktree and branch, once its target has all their work. Only a delivery's stage, described in
+/// the main checkout, can: any other step's agent works in the worktree itself.
+fn clean(dirs: &[PathBuf], id: i64) -> Result<(StageFile, Option<String>), Fail> {
+    let (dir, f) = find(dirs, id)?;
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    if f.worktree.is_empty() || real(dir).is_none() || real(dir) != real(Path::new(&f.repo)) {
+        return Err(Fail::Error(format!("Only a delivery cleans up, from the main checkout: stage {id} ({}) works in the worktree itself.", f.column)));
+    }
+    let kept = gitops::cleanup(&f.repo, &f.target, &f.branch, None).map_err(Fail::Error)?;
+    Ok((f, kept))
+}
+
+/// Stage `id`'s file, in whichever of `dirs` describes it; refused when it's another stage's.
+fn find(dirs: &[PathBuf], id: i64) -> Result<(&Path, StageFile), Fail> {
+    let found: Vec<(&PathBuf, StageFile)> = dirs.iter().filter_map(|d| strategy::read_stage(d).map(|f| (d, f))).collect();
+    let Some((dir, f)) = found.iter().find(|(_, f)| f.stage == id).cloned() else {
+        let here = found.iter().map(|(_, f)| f.stage.to_string()).collect::<Vec<_>>();
+        return Err(Fail::NotFound(match here.as_slice() {
+            [] => "There's no Strategy stage here. Only agents that Strategy starts have one.".into(),
+            _ => format!("Stage {id} isn't the one here (that's {}): the card has moved on, so this report would go to someone else's step.", here.join(" and ")),
+        }));
+    };
     Ok((dir.as_path(), f))
 }
 
@@ -114,6 +143,11 @@ mod tests {
         // Delivery's, from inside the worktree: found in the main checkout
         std::fs::write(strategy::folder(&main).unwrap().join("design.md"), "x").unwrap();
         assert_eq!(report(&dirs, 9, "problem", "conflicts").ok().unwrap().0, main.as_path());
+        // Only a delivery cleans up: a step that works in the worktree itself can't
+        let mut f = stage(3);
+        (f.worktree, f.repo) = (wt.to_string_lossy().into_owned(), main.to_string_lossy().into_owned());
+        strategy::write_stage(&wt, &f).unwrap();
+        assert!(matches!(clean(&dirs, 3), Err(Fail::Error(m)) if m.contains("Only a delivery")));
         for d in [wt, main] {
             std::fs::remove_dir_all(d).unwrap();
         }

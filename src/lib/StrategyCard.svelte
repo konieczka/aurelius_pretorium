@@ -35,12 +35,14 @@
     if (look.id === "question" || look.id === "approval" || look.id === "your-turn") return { text: "Answer", go: () => openCard(card), primary: true };
     if (look.id === "no-agent" && resumable) return { text: `Resume ${agentName(stage!.agent)}`, go: () => resumeCard(app.workspace, card).catch(fail), primary: true };
     if (look.id === "didnt-start" && col) return { text: "Start anyway", go: () => onsheet(col.id) };
-    if ((look.id === "no-agent" || look.id === "placed") && col?.agent && !col.delivers) return { text: `Start ${agentName(col.agent)}`, go: () => onsheet(col.id) };
+    if ((look.id === "no-agent" || look.id === "placed") && col?.agent) return { text: `Start ${agentName(col.agent)}`, go: () => onsheet(col.id) };
     return null;
   });
   const fwd = $derived(look.id === "done" && next ? next : null);
   const rew = $derived(look.id === "problem" && back ? back : null);
   const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  // A delivery whose agent says it's done, with the card still here: what git says is missing (it leaves once delivered)
+  const missing = $derived(look.id !== "done" || !col?.delivers ? "" : card.ahead ? `Not delivered yet: main doesn't have ${card.ahead === 1 ? "its commit" : `${card.ahead} of its commits`}` : "Not delivered yet: the worktree is still here");
 </script>
 
 <article class="card {look.tone}" class:sel={selected} class:run={look.tone === "busy"} draggable="true" ondragstart={ondrag} aria-label={card.title}>
@@ -54,6 +56,7 @@
       {look.label}{#if since !== null}<time>{fmtSpan(since)}</time>{/if}
     </span>
     {#if look.line}<span class="line" class:code={look.id === "approval" || look.id === "working"}>{look.line}</span>{/if}
+    {#if missing}<span class="line miss">{missing}</span>{/if}
     {#if look.id === "approval" && shell?.answerable}
       <div class="row"><button class="btn pri" type="button" onclick={() => answer(shellId, true)}>Allow</button><button class="btn" type="button" onclick={() => answer(shellId, false)}>Deny</button></div>
     {:else if plain}
@@ -70,6 +73,9 @@
 </article>
 
 <style>
+  .miss {
+    color: var(--ember-tx);
+  }
   .card {
     position: relative;
     display: flex;

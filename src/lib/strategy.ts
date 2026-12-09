@@ -41,7 +41,9 @@ export type Card = {
   ahead: number;
 };
 export type Board = { columns: Column[]; cards: Card[]; delivered: Card[]; mains: Record<string, { branch: string; tip: string }> };
-export type StageStarted = { card: Card; stage: Stage; promptPath: string | null; prompt: string; setup: boolean };
+export type StageStarted = { card: Card; stage: Stage; promptPath: string | null; prompt: string; setup: boolean; addDir: string | null };
+/** What must hold before a card is delivered, each row in words whether it does or not, and what its agent will deal with. */
+export type DeliveryCheck = { rows: { ok: boolean; text: string }[]; conflicts: string[]; tip: string; target: string };
 
 /** The stage a card is at: its latest that got going (a queued one is waiting behind it). */
 export const currentStage = (c: Card) => c.stages.findLast((s) => s.state !== "queued") ?? null;

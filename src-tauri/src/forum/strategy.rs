@@ -183,6 +183,30 @@ fn fixed_text(stage: i64, note: &str) -> String {
     )
 }
 
+/// What a delivery's prompt adds, before the usual end: the steps its agent takes, and what it must never do. It works
+/// from the main checkout, where the merge happens; the work is in the worktree.
+fn delivery_text(f: &StageFile, how: &str) -> String {
+    let (wt, branch, main) = (&f.worktree, &f.branch, &f.target);
+    let merge = if how == "squash" {
+        format!("`git merge --squash {branch}`, then commit it with a message that sums up the work")
+    } else {
+        format!("`git merge --no-ff {branch}`")
+    };
+    format!(
+        "---\nYou're delivering {branch} into {main}. You're in the main checkout, on {main}; the work is in the worktree `{wt}`.\n\n\
+         1. In the worktree, merge {main} into {branch}. Resolve any conflicts, keeping what both sides meant, run the project's \
+         checks there, and commit.\n\
+         2. Tell me what will be merged, and ask me before you merge. Wait for my yes.\n\
+         3. Here in the main checkout, merge it: {merge}.\n\
+         4. Run `{} stage clean {}`: it checks {main} has all the work, keeps the worktree's local files (such as `.env`), and \
+         removes the worktree and {branch}.\n\n\
+         Never push, stash, force, `reset --hard`, `checkout --` or `git clean`: the main checkout may have my own work in it. If \
+         {main} has changes you didn't make, stop and ask me.",
+        cli(),
+        f.stage
+    )
+}
+
 // ---- the defaults ----
 
 fn defaults() -> Vec<Column> {
@@ -379,6 +403,23 @@ pub struct StageStarted {
     pub prompt_path: Option<String>, // none when it was only queued
     pub prompt: String,              // all of it, the text Pretorium adds included: OpenCode's is pasted in
     pub setup: bool,                 // the repo's setup command should run first: no agent has got going on this card yet
+    pub add_dir: Option<String>,     // a folder beyond the one it starts in that the agent works in: a delivery's worktree
+}
+
+/// What must hold before a card is delivered, each in words whether it does or not; and what the agent will deal with.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryCheck {
+    pub rows: Vec<CheckRow>,
+    pub conflicts: Vec<String>, // files the merge from main will conflict in: the agent resolves them
+    pub tip: String,
+    pub target: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CheckRow {
+    pub ok: bool,
+    pub text: String,
 }
 
 /// The current branch of checkout `dir`; refused when it's on none.
@@ -427,8 +468,9 @@ impl Forum {
                     let n = git(repo, &["rev-list", "--count", &format!("{main_tip}..{tip}")]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
                     ahead.insert(k.id, n);
                     let branch = git(&k.worktree, &["branch", "--show-current"]).unwrap_or_default();
-                    // Only work main doesn't have is worth remembering: a worktree that goes with none wasn't delivered
-                    let tip = if n > 0 { tip } else { String::new() };
+                    // The last tip with work main didn't have: a worktree that goes with none wasn't delivered, and one whose
+                    // work was merged meanwhile was, by that tip
+                    let tip = if n > 0 { tip } else { k.tip.clone() };
                     if tip != k.tip || (!branch.is_empty() && branch != k.branch) {
                         let branch = if branch.is_empty() { k.branch.clone() } else { branch };
                         self.db(|c| c.execute("UPDATE strategy_cards SET tip = ?2, branch = ?3 WHERE id = ?1", params![k.id, tip, branch]).map_err(err))?;
@@ -555,6 +597,56 @@ impl Forum {
         Ok(Some(self.start_locked(&req, &card.repo, end_shell, now)?))
     }
 
+    /// Whether `card` can be delivered now. Its agent merges in the main checkout, so that must be on the branch work merges
+    /// into with nothing of yours uncommitted, and be no other delivery's; and the worktree must have commits, all committed.
+    pub fn strategy_delivery_check(&self, board: &str, card: i64) -> Res<DeliveryCheck> {
+        self.delivery_check(&self.db(|c| card_get(c, board, card))?)
+    }
+
+    fn delivery_check(&self, card: &Card) -> Res<DeliveryCheck> {
+        let (repo, wt) = (card.repo.as_str(), card.worktree.as_str());
+        let base = local::default_base(Path::new(repo));
+        let git = |dir: &str, args: &[&str]| crate::git_sync(dir, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).map(|o| o.trim().to_string());
+        let mut rows = Vec::new();
+        let row = |ok: bool, yes: String, no: String| CheckRow { ok, text: if ok { yes } else { no } };
+
+        let on = branch_at(repo).unwrap_or_default();
+        let changed = git(repo, &["status", "--porcelain", "--untracked-files=no"])?;
+        rows.push(if on != base {
+            row(false, String::new(), format!("The main checkout is on {}, not {base}. Switch it back first: the merge happens there.", if on.is_empty() { "no branch" } else { &on }))
+        } else {
+            row(changed.is_empty(), format!("The main checkout is on {base}, with nothing uncommitted"), "The main checkout has uncommitted changes. Commit or stash them first: the merge happens there.".into())
+        });
+
+        let tip = git(wt, &["rev-parse", "HEAD"])?;
+        let ahead: i64 = git(repo, &["rev-list", "--count", &format!("{base}..{tip}")])?.parse().unwrap_or(0);
+        let loose = git(wt, &["status", "--porcelain"])?.lines().count();
+        rows.push(match (ahead, loose) {
+            (_, n) if n > 0 => row(false, String::new(), format!("{} has {n} uncommitted file{}. Commit {} first, or {} be left behind.", card.branch, if n == 1 { "" } else { "s" }, if n == 1 { "it" } else { "them" }, if n == 1 { "it would" } else { "they would" })),
+            (0, _) => row(false, String::new(), format!("Nothing to deliver: {} has no commits {base} doesn't.", card.branch)),
+            (n, _) => row(true, format!("{} has {n} commit{} for {base}, all committed", card.branch, if n == 1 { "" } else { "s" }), String::new()),
+        });
+
+        let other: Option<String> = self.db(|c| {
+            c.query_row(
+                "SELECT k.title FROM strategy_stages s JOIN strategy_cards k ON k.id = s.card_id JOIN runs r ON r.id = s.run_id
+                 WHERE s.dir = ?1 AND s.card_id != ?2 AND r.ended_at IS NULL LIMIT 1",
+                params![repo, card.id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)
+        })?;
+        let name = Path::new(repo).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        rows.push(match other {
+            Some(t) => row(false, String::new(), format!("{t} is being delivered in {name}. One at a time: both merge in the main checkout.")),
+            None => row(true, format!("No other delivery going in {name}"), String::new()),
+        });
+
+        let conflicts = gitops::mergeable(repo, &base, &tip).map(|m| m.conflicts).unwrap_or_default();
+        Ok(DeliveryCheck { rows, conflicts, tip, target: base })
+    }
+
     /// Everything that can refuse is checked first, so that a refusal leaves the agent already there alone. Then the card's
     /// last agent is ended (two must not edit the same files) and what it reported is kept, the files are written, and a
     /// run is recorded. Typing the agent's command into the shell is the window's.
@@ -562,9 +654,6 @@ impl Forum {
         let col = self.db(|c| column_get(c, &req.board, req.column))?;
         if !AGENTS.contains(&req.agent.as_str()) {
             return Err(format!("Pretorium doesn't know how to start {}", req.agent));
-        }
-        if col.delivers {
-            return Err(format!("{} merges into main: that comes in a later version of Strategy. Move the card there without starting.", col.name));
         }
         if !valid_note(&col.note) {
             return Err(format!("{} has no note file for its agent to write: set one in its settings", col.name));
@@ -587,7 +676,17 @@ impl Forum {
         if !local::excluded(Path::new(repo)) {
             return Err(format!("Couldn't keep .pretorium out of git in {repo}: its notes would be committed"));
         }
-        let dir = folder(Path::new(&card.worktree))?;
+        // A delivery's agent starts in the main checkout, where it merges; the rest in the worktree
+        if col.delivers && !req.queue {
+            let chk = self.delivery_check(&card)?;
+            if let Some(no) = chk.rows.into_iter().find(|r| !r.ok) {
+                return Err(no.text);
+            }
+            // The work as it goes in: whatever happens to the worktree, main having this says it was delivered
+            self.db(|c| c.execute("UPDATE strategy_cards SET tip = ?2 WHERE id = ?1", params![card.id, chk.tip]).map_err(err))?;
+        }
+        let at = if col.delivers { repo.to_string() } else { card.worktree.clone() };
+        let dir = folder(Path::new(&at))?;
         let last = card.stages.iter().rev().find(|s| s.state != "queued").cloned();
         let mine = |shell: &str| last.as_ref().and_then(|s| s.shell_id.as_deref()) == Some(shell);
         if let Some(run) = self.db(|c| store::run_open_on_branch(c, repo, &branch))?.filter(|r| !mine(&r.shell_id)) {
@@ -608,7 +707,7 @@ impl Forum {
                     )
                     .map_err(err)?;
                 c.execute("UPDATE strategy_cards SET column_id = ?2, moved_at = ?3 WHERE id = ?1", params![card.id, col.id, now]).map_err(err)?;
-                Ok(StageStarted { card: card_get(c, &req.board, card.id)?, stage: s, prompt_path: None, prompt: String::new(), setup: false })
+                Ok(StageStarted { card: card_get(c, &req.board, card.id)?, stage: s, prompt_path: None, prompt: String::new(), setup: false, add_dir: None })
             });
         }
 
@@ -625,7 +724,16 @@ impl Forum {
         }
         card = self.db(|c| card_get(c, &req.board, card.id))?;
 
-        // The notes an agent here should find: the brief, and earlier stages' if the files went
+        // The notes an agent here should find: the brief, and earlier stages' if the files went. The main checkout's are a
+        // delivery's copies, maybe of another card's: those go first
+        if col.delivers {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if (name == "brief.md" || valid_note(&name)) && e.file_type().is_ok_and(|t| t.is_file()) {
+                    std::fs::remove_file(e.path()).map_err(err)?;
+                }
+            }
+        }
         let brief = if card.brief.is_empty() { req.input.trim().to_string() } else { card.brief.clone() };
         if !brief.is_empty() && !dir.join("brief.md").exists() {
             write_atomic(&dir.join("brief.md"), &format!("{brief}\n"))?;
@@ -635,7 +743,7 @@ impl Forum {
                 write_atomic(&dir.join(&s.note_file), &s.note)?;
             }
         }
-        let setup = !card.stages.iter().any(|s| s.run.as_ref().is_some_and(|r| r.agent_seen_at.is_some()));
+        let setup = !col.delivers && !card.stages.iter().any(|s| s.run.as_ref().is_some_and(|r| r.agent_seen_at.is_some()));
         let s = self.db(|c| {
             // Started now, a start that was waiting for its turn is off
             c.execute("DELETE FROM strategy_stages WHERE card_id = ?1 AND state = 'queued'", [card.id]).map_err(err)?;
@@ -645,7 +753,7 @@ impl Forum {
                     "INSERT INTO strategy_stages (card_id, column_id, column_name, note_file, agent, input, prompt, dir, shell_id, state, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'started', ?10) RETURNING {STAGE}"
                 ),
-                params![card.id, col.id, col.name, col.note, req.agent, req.input, req.prompt, card.worktree, req.shell_id, now],
+                params![card.id, col.id, col.name, col.note, req.agent, req.input, req.prompt, at, req.shell_id, now],
                 stage,
             )
             .map_err(err)
@@ -661,8 +769,10 @@ impl Forum {
             state: "started".into(),
             summary: String::new(),
         };
-        let prompt = format!("{}\n\n{}", req.prompt.trim_end(), fixed_text(s.id, &col.note));
-        let run = write_stage(Path::new(&card.worktree), &file).and_then(|_| {
+        let how = if col.delivers { self.db(|c| store::settings_get(c, repo))?.merge_strategy } else { String::new() };
+        let delivery = if col.delivers { format!("{}\n\n", delivery_text(&file, &how)) } else { String::new() };
+        let prompt = format!("{}\n\n{delivery}{}", req.prompt.trim_end(), fixed_text(s.id, &col.note));
+        let run = write_stage(Path::new(&at), &file).and_then(|_| {
             self.start_run_locked(StartRun { task_id: None, branch: Some(branch.clone()), repo: repo.into(), base: base.clone(), agent: req.agent.clone(), shell_id: req.shell_id.clone(), prompt: prompt.clone() }, now)
         });
         let started = match run {
@@ -677,7 +787,8 @@ impl Forum {
             c.execute("UPDATE strategy_cards SET column_id = ?2, moved_at = ?3 WHERE id = ?1", params![card.id, col.id, now]).map_err(err)?;
             let card = card_get(c, &req.board, card.id)?;
             let stage = card.stages.iter().find(|x| x.id == s.id).cloned().ok_or("stage gone")?;
-            Ok(StageStarted { card, stage, prompt_path: Some(started.prompt_path), prompt, setup })
+            let add_dir = col.delivers.then(|| card.worktree.clone());
+            Ok(StageStarted { card, stage, prompt_path: Some(started.prompt_path), prompt, setup, add_dir })
         })
     }
 
@@ -702,7 +813,7 @@ impl Forum {
             c.execute("UPDATE strategy_stages SET run_id = ?2 WHERE id = ?1", params![s.id, started.run.id]).map_err(err)?;
             let card = card_get(c, board, card.id)?;
             let stage = card.stages.iter().find(|x| x.id == s.id).cloned().ok_or("stage gone")?;
-            Ok(StageStarted { card, stage, prompt_path: None, prompt: String::new(), setup: false })
+            Ok(StageStarted { card, stage, prompt_path: None, prompt: String::new(), setup: false, add_dir: None })
         })
     }
 
@@ -712,8 +823,9 @@ impl Forum {
         let current = self.db(|c| {
             all(
                 c,
-                &format!("SELECT {STAGE} FROM strategy_stages WHERE id IN (SELECT MAX(s.id) FROM strategy_stages s JOIN strategy_cards k ON k.id = s.card_id WHERE k.delivered_at IS NULL AND s.state != 'queued' GROUP BY s.card_id)"),
-                [],
+                // A delivery's agent reports once the worktree is gone and the card delivered: for an hour after, it's still heard
+                &format!("SELECT {STAGE} FROM strategy_stages WHERE id IN (SELECT MAX(s.id) FROM strategy_stages s JOIN strategy_cards k ON k.id = s.card_id WHERE (k.delivered_at IS NULL OR k.delivered_at > ?1) AND s.state != 'queued' GROUP BY s.card_id)"),
+                [now - 3_600_000],
                 stage,
             )
         })?;
@@ -856,6 +968,11 @@ pub async fn strategy_create(app: AppHandle, board: String, new: NewWorktree, co
 pub async fn strategy_start(app: AppHandle, req: StartStage) -> Res<StageStarted> {
     let a = app.clone();
     change(app, move |f| f.strategy_start(&req, &|id| crate::end_shell(&a, id), super::now_ms())).await
+}
+
+#[tauri::command]
+pub async fn strategy_delivery_check(app: AppHandle, board: String, card: i64) -> Res<DeliveryCheck> {
+    super::with(app, move |f| f.strategy_delivery_check(&board, card)).await
 }
 
 #[tauri::command]
@@ -1068,15 +1185,63 @@ mod tests {
     }
 
     #[test]
-    fn delivery_and_unknown_agents_dont_start_and_end_nothing() {
+    fn unknown_agents_dont_start_and_end_nothing() {
         let f = Fixture::new("strategy-refuse");
         let c = cols(&f);
         let s = f.forum.strategy_start(&req(&f, None, c[0].id, "shell-1"), &|_| {}, 5).unwrap();
         let never = |_: &str| panic!("nothing should be ended");
-        assert!(f.forum.strategy_start(&req(&f, Some(s.card.id), c[4].id, "shell-2"), &never, 6).unwrap_err().contains("later version"));
+        assert!(f.forum.strategy_start(&req(&f, Some(s.card.id), c[4].id, "shell-2"), &never, 6).unwrap_err().contains("Nothing to deliver"));
         assert!(f.forum.strategy_start(&StartStage { agent: "rm".into(), ..req(&f, Some(s.card.id), c[1].id, "shell-2") }, &never, 6).is_err());
         assert!(f.forum.strategy_start(&req(&f, Some(s.card.id), c[1].id, "../x"), &|_| {}, 6).unwrap_err().contains("Bad shell id"));
         assert_eq!(f.forum.strategy_board(BOARD, 7).unwrap().cards[0].stages.len(), 1, "no stage left behind");
+    }
+
+    #[test]
+    fn a_delivery_starts_in_the_main_checkout_once_it_can_and_its_card_is_delivered() {
+        let f = Fixture::new("strategy-deliver");
+        let c = cols(&f);
+        let s = f.forum.strategy_start(&req(&f, None, c[0].id, "shell-1"), &|_| {}, 5).unwrap();
+        let wt = s.card.worktree.clone();
+        report(&s.stage, "done", "The design\n");
+        let deliver = |shell: &str, now| f.forum.strategy_start(&req(&f, Some(s.card.id), c[4].id, shell), &|_| {}, now);
+        std::fs::write(Path::new(&wt).join("feature.txt"), "x").unwrap();
+        assert!(deliver("shell-2", 6).unwrap_err().contains("has 1 uncommitted file"));
+        git(&wt, &["add", "feature.txt"]);
+        git(&wt, &["commit", "-qm", "feature"]);
+        // Your own work in the main checkout, or the main checkout on another branch
+        std::fs::write(Path::new(&f.repo).join("mine.txt"), "x").unwrap();
+        git(&f.repo, &["add", "mine.txt"]);
+        assert!(deliver("shell-2", 6).unwrap_err().contains("main checkout has uncommitted changes"));
+        git(&f.repo, &["reset", "-q"]); // untracked, it doesn't count: a merge stops before overwriting it
+        git(&f.repo, &["checkout", "-qb", "other"]);
+        assert!(deliver("shell-2", 6).unwrap_err().contains("is on other, not main"));
+        git(&f.repo, &["checkout", "-q", "main"]);
+        // Started in the main checkout, with this card's notes only
+        let notes = folder(Path::new(&f.repo)).unwrap();
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("review.md"), "another card's").unwrap();
+        let d = deliver("shell-2", 7).unwrap();
+        assert_eq!((d.stage.dir.as_str(), d.add_dir.as_deref(), d.setup), (f.repo.as_str(), Some(wt.as_str()), false));
+        assert_eq!(read_stage(Path::new(&f.repo)).unwrap().stage, d.stage.id);
+        assert_eq!(std::fs::read_to_string(notes.join("design.md")).unwrap(), "The design\n");
+        assert!(!notes.join("review.md").exists());
+        let prompt = std::fs::read_to_string(d.prompt_path.unwrap()).unwrap();
+        assert!(prompt.contains(&format!("stage clean {}", d.stage.id)) && prompt.contains("git merge --no-ff feat/drop-files"));
+        // One delivery at a time in a repo
+        let o = f.forum.strategy_start(&StartStage { new: Some(NewWorktree { repo: f.repo.clone(), name: "Other".into() }), ..req(&f, None, c[0].id, "shell-3") }, &|_| {}, 8).unwrap();
+        std::fs::write(Path::new(&o.card.worktree).join("other.txt"), "x").unwrap();
+        git(&o.card.worktree, &["add", "other.txt"]);
+        git(&o.card.worktree, &["commit", "-qm", "other"]);
+        let rows = f.forum.strategy_delivery_check(BOARD, o.card.id).unwrap().rows;
+        assert!(rows.iter().any(|r| !r.ok && r.text.starts_with("Drop files is being delivered")), "{rows:?}");
+        // The agent merges (and the board looks meanwhile), cleans up, then reports: the card is delivered, its note kept
+        git(&f.repo, &["merge", "-q", "--no-ff", "-m", "merge", "feat/drop-files"]);
+        assert_eq!(f.forum.strategy_board(BOARD, 9).unwrap().cards.iter().find(|k| k.id == s.card.id).unwrap().ahead, 0);
+        gitops::cleanup(&f.repo, "main", "feat/drop-files", None).unwrap();
+        assert!(f.forum.strategy_board(BOARD, 10).unwrap().delivered.iter().any(|k| k.id == s.card.id));
+        report(&d.stage, "done", "Merged\n");
+        let b = f.forum.strategy_board(BOARD, 11).unwrap();
+        assert_eq!(b.delivered.iter().find(|k| k.id == s.card.id).unwrap().stages.last().unwrap().note, "Merged\n");
     }
 
     #[test]

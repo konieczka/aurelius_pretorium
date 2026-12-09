@@ -22,16 +22,20 @@ export type StartReq = { board: string; card: number | null; new: { repo: string
 type Launcher = { provider: Provider; command: string };
 
 /** Agents in `card`'s worktree other than its own (one started from the + button, say): starting beside them is asked first. */
-export function othersIn(card: Card) {
+/** Agents from elsewhere in the card's worktree; for a delivery, in the main checkout too, where it merges.
+ * shortcut: a worktree kept inside the main checkout's folder counts as the main checkout; most are beside it. */
+export function othersIn(card: Card, delivery = false) {
   const mine = currentStage(card)?.shellId;
-  return Object.entries(shells.all).flatMap(([id, s]) => (s.agent && id !== mine && under(s.cwd, card.worktree) ? [agentName(s.agent)] : []));
+  const here = (cwd: string) => under(cwd, card.worktree) || (delivery && under(cwd, card.repo));
+  return Object.entries(shells.all).flatMap(([id, s]) => (s.agent && id !== mine && here(s.cwd) ? [agentName(s.agent)] : []));
 }
 
 /** Start a column's agent: the backend ends the card's last one and records the run, then its command is typed into a fresh
  * shell, which starts when its terminal opens beside the board. Returns what started, or null if it didn't. */
-export async function startStage(req: StartReq, card: Card | null) {
-  const others = card ? othersIn(card) : [];
-  if (others.length && !(await ask(`${others.join(" and ")} ${others.length > 1 ? "are" : "is"} also running in this worktree, from a pane. Start ${agentName(req.agent)} beside ${others.length > 1 ? "them" : "it"}?`, { kind: "warning" }))) return null;
+export async function startStage(req: StartReq, card: Card | null, delivery = false) {
+  const others = card ? othersIn(card, delivery) : [];
+  const where = delivery ? "this worktree or the main checkout" : "this worktree";
+  if (others.length && !(await ask(`${others.join(" and ")} ${others.length > 1 ? "are" : "is"} also running in ${where}, from a pane. Start ${agentName(req.agent)} beside ${others.length > 1 ? "them" : "it"}?`, { kind: "warning" }))) return null;
   const launcher = await launcherOf(req.agent);
   if (!launcher) return void (await message(`${agentName(req.agent)} isn't installed.`)), null;
   const old = card && currentStage(card)?.shellId;
@@ -55,7 +59,7 @@ async function launch(r: StageStarted, l: Launcher, old: string | null | undefin
   // shortcut: only a pane on this window's board, the usual place; one on another board stays until closed by hand.
   if (old) dropTab(old);
   const setup = r.setup ? ((await invoke<RepoSettings>("repo_settings_get", { repo: r.card.repo }).catch(() => null))?.setupCmd ?? "") : "";
-  const { command, steps } = taskLaunch(l.provider, l.command, r.prompt, r.promptPath!, setup);
+  const { command, steps } = taskLaunch(l.provider, l.command, r.prompt, r.promptPath!, setup, r.addDir ?? "");
   queueInput(shellId, command + "\r");
   typeIntoAgent(shellId, r.stage.agent, steps);
   if (show || (old && dock.shell?.id === old)) openDock({ id: shellId, agent: r.stage.agent, cwd: r.stage.dir, label: r.card.title, card: r.card.id });
