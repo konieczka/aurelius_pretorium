@@ -72,7 +72,6 @@ type Queued = { board: string; stage: number; agent: string; beforeState: string
  * workspace it shows; the backend lets one of them start it. Anything else before it (a problem, the agent quit) and it
  * doesn't start by itself: the card says so. */
 export function watchQueue() {
-  const failed = new Set<number>(); // shortcut: a start the backend refused isn't tried again until a reload; the card still says Queued
   let looking = false;
   const t = setInterval(async () => {
     if (looking) return;
@@ -80,14 +79,14 @@ export function watchQueue() {
     try {
       for (const q of await invoke<Queued[]>("strategy_queued")) {
         const before = q.beforeShell ? shells.all[q.beforeShell] : undefined;
-        if (failed.has(q.stage) || q.beforeState !== "done" || before?.busy || before?.asking) continue;
+        if (q.beforeState !== "done" || before?.busy || before?.asking) continue;
         const launcher = await launcherOf(q.agent);
         if (!launcher) continue;
         try {
           const r = await invoke<StageStarted | null>("strategy_start_queued", { board: q.board, stage: q.stage });
           if (r?.promptPath) await launch(r, launcher, q.beforeShell, false);
         } catch (e) {
-          failed.add(q.stage);
+          // the backend keeps why on the card, and won't offer it again
           console.warn("strategy: couldn't start what was queued", e);
         }
       }

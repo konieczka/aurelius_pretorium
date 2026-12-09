@@ -435,6 +435,14 @@ pub struct CheckRow {
 }
 
 /// The current branch of checkout `dir`; refused when it's on none.
+/// `wt`'s tip, and how many commits it has that `main` doesn't; None when git can't say (the worktree went).
+fn ahead_of(repo: &str, wt: &str, main: &str) -> Option<(String, i64)> {
+    let git = |dir: &str, args: &[&str]| crate::git_sync(dir, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).map(|o| o.trim().to_string());
+    let tip = git(wt, &["rev-parse", "HEAD"]).ok()?;
+    let n = git(repo, &["rev-list", "--count", &format!("{main}..{tip}")]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    Some((tip, n))
+}
+
 fn branch_at(dir: &str) -> Res<String> {
     let b = crate::git_sync(dir, &["branch".into(), "--show-current".into()])?.trim().to_string();
     if b.is_empty() {
@@ -476,8 +484,7 @@ impl Forum {
                 let real = std::fs::canonicalize(&k.worktree).ok();
                 let here = |p: &str| p == k.worktree || real.as_deref().is_some_and(|r| std::fs::canonicalize(p).ok().as_deref() == Some(r));
                 if listed.lines().filter_map(|l| l.strip_prefix("worktree ")).any(here) {
-                    let Ok(tip) = git(&k.worktree, &["rev-parse", "HEAD"]) else { continue };
-                    let n = git(repo, &["rev-list", "--count", &format!("{main_tip}..{tip}")]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+                    let Some((tip, n)) = ahead_of(repo, &k.worktree, &main_tip) else { continue };
                     ahead.insert(k.id, n);
                     let branch = git(&k.worktree, &["branch", "--show-current"]).unwrap_or_default();
                     // The last tip with work main didn't have: a worktree that goes with none wasn't delivered, and one whose
@@ -587,7 +594,7 @@ impl Forum {
                     "SELECT k.board, q.id, q.agent,
                         (SELECT p.state FROM strategy_stages p WHERE p.card_id = k.id AND p.state != 'queued' ORDER BY p.id DESC LIMIT 1),
                         (SELECT p.shell_id FROM strategy_stages p WHERE p.card_id = k.id AND p.state != 'queued' ORDER BY p.id DESC LIMIT 1)
-                     FROM strategy_stages q JOIN strategy_cards k ON k.id = q.card_id WHERE q.state = 'queued' AND k.delivered_at IS NULL",
+                     FROM strategy_stages q JOIN strategy_cards k ON k.id = q.card_id WHERE q.state = 'queued' AND q.summary = '' AND k.delivered_at IS NULL",
                 )
                 .map_err(err)?;
             let rows = q.query_map([], |r| Ok(Queued { board: r.get(0)?, stage: r.get(1)?, agent: r.get(2)?, before_state: r.get(3)?, before_shell: r.get(4)? })).map_err(err)?;
@@ -608,19 +615,26 @@ impl Forum {
         if still.is_none() {
             return Ok(None);
         }
-        let req = StartStage {
-            board: board.into(),
-            card: Some(card.id),
-            new: None,
-            column: q.column_id.ok_or("Its column was removed")?,
-            agent: q.agent.clone(),
-            shell_id: q.shell_id.clone().unwrap_or_default(),
-            input: q.input.clone(),
-            prompt: q.prompt.clone(),
-            queue: false,
-        };
-        // It replaces the queued stage (see start_locked)
-        Ok(Some(self.start_locked(&req, &card.repo, end_shell, now)?))
+        let started = q.column_id.ok_or_else(|| "Its column was removed".to_string()).and_then(|column| {
+            let req = StartStage {
+                board: board.into(),
+                card: Some(card.id),
+                new: None,
+                column,
+                agent: q.agent.clone(),
+                shell_id: q.shell_id.clone().unwrap_or_default(),
+                input: q.input.clone(),
+                prompt: q.prompt.clone(),
+                queue: false,
+            };
+            // It replaces the queued stage (see start_locked)
+            self.start_locked(&req, &card.repo, end_shell, now)
+        });
+        // Refused (a delivery's checks, say): the card says why, and it waits for you, not for another try
+        if let Err(e) = &started {
+            self.db(|c| c.execute("UPDATE strategy_stages SET summary = ?2 WHERE id = ?1 AND state = 'queued'", params![stage_id, e]).map_err(err))?;
+        }
+        started.map(Some)
     }
 
     /// Whether `card` can be delivered now. Its agent merges in the main checkout, so that must be on the branch work merges
@@ -656,7 +670,7 @@ impl Forum {
         let other: Option<String> = self.db(|c| {
             c.query_row(
                 "SELECT k.title FROM strategy_stages s JOIN strategy_cards k ON k.id = s.card_id JOIN runs r ON r.id = s.run_id
-                 WHERE s.dir = ?1 AND s.card_id != ?2 AND r.ended_at IS NULL LIMIT 1",
+                 WHERE s.dir = ?1 AND s.card_id != ?2 AND k.delivered_at IS NULL AND r.ended_at IS NULL LIMIT 1",
                 params![repo, card.id],
                 |r| r.get(0),
             )
@@ -876,7 +890,21 @@ impl Forum {
         self.db(|c| {
             c.execute("UPDATE strategy_stages SET state = ?2, summary = ?3, note = ?4, reported_at = ?5 WHERE id = ?1", params![s.id, f.state, summary, note, now]).map_err(err)
         })?;
+        self.keep_tip(s.card_id)?;
         Ok(true)
+    }
+
+    /// Note the card's tip if its worktree has work main doesn't: should the worktree go before a board looks again (merged
+    /// and removed from the Forum, say), main having that tip still says it was delivered.
+    fn keep_tip(&self, card_id: i64) -> Res<()> {
+        let Some(k) = self.db(|c| c.query_row(&format!("SELECT {CARD} FROM strategy_cards WHERE id = ?1 AND delivered_at IS NULL"), [card_id], card).optional().map_err(err))? else {
+            return Ok(());
+        };
+        let main = format!("refs/heads/{}", local::default_base(Path::new(&k.repo)));
+        match ahead_of(&k.repo, &k.worktree, &main) {
+            Some((tip, n)) if n > 0 && tip != k.tip => self.db(|c| c.execute("UPDATE strategy_cards SET tip = ?2 WHERE id = ?1", params![k.id, tip]).map_err(err).map(|_| ())),
+            _ => Ok(()),
+        }
     }
 
     pub fn strategy_column_save(&self, board: &str, k: &Column) -> Res<Column> {
@@ -940,8 +968,8 @@ impl Forum {
         })
     }
 
-    /// Remove a column: its cards go to the shelf (their agents carry on), and columns sending back to it send to the one
-    /// before instead. The last one stays.
+    /// Remove a column: its cards go to the shelf (their agents carry on), and columns that sent cards back to it send them
+    /// to the column before themselves instead, as a new column does. The last one stays.
     pub fn strategy_column_remove(&self, board: &str, id: i64) -> Res<()> {
         self.db(|c| {
             let cols = columns(c, board)?;
@@ -1350,7 +1378,7 @@ mod tests {
         let s = f.forum.strategy_start(&req(&f, None, c[2].id, "shell-1"), &|_| {}, 5).unwrap();
         f.forum.strategy_column_remove(BOARD, c[1].id).unwrap();
         let after = f.forum.strategy_board(BOARD, 6).unwrap();
-        assert_eq!(after.columns.iter().find(|k| k.name == "Review").unwrap().back_to, None, "sends to the one before instead");
+        assert_eq!(after.columns.iter().find(|k| k.name == "Review").unwrap().back_to, None, "sends to the column before itself");
         f.forum.strategy_column_remove(BOARD, c[2].id).unwrap();
         assert_eq!(f.forum.strategy_board(BOARD, 7).unwrap().cards[0].column_id, None);
         assert_eq!(f.forum.strategy_board(BOARD, 7).unwrap().cards[0].id, s.card.id);
@@ -1358,5 +1386,63 @@ mod tests {
             f.forum.strategy_column_remove(BOARD, k.id).unwrap();
         }
         assert!(f.forum.strategy_column_remove(BOARD, cols(&f)[0].id).unwrap_err().contains("one column"));
+    }
+
+    #[test]
+    fn a_queued_start_that_is_refused_says_why_and_waits_for_you() {
+        let f = Fixture::new("strategy-queue-refused");
+        let c = cols(&f);
+        let s = f.forum.strategy_start(&req(&f, None, c[0].id, "shell-1"), &|_| {}, 5).unwrap();
+        // Queued behind Design; nothing will be committed by then, so Delivery can't start
+        f.forum.strategy_start(&StartStage { queue: true, ..req(&f, Some(s.card.id), c[4].id, "shell-2") }, &|_| {}, 6).unwrap();
+        report(&s.stage, "done", "The design\n");
+        f.forum.collect(7).unwrap();
+        let q = f.forum.strategy_queued().unwrap()[0].stage;
+        assert!(f.forum.strategy_start_queued(BOARD, q, &|_| {}, 8).unwrap_err().contains("Nothing to deliver"));
+        assert!(f.forum.strategy_queued().unwrap().is_empty(), "not tried again");
+        let card = f.forum.strategy_board(BOARD, 9).unwrap().cards.into_iter().next().unwrap();
+        let queued = card.stages.last().unwrap();
+        assert_eq!(queued.state, "queued");
+        assert!(queued.summary.contains("Nothing to deliver"), "{}", queued.summary);
+    }
+
+    #[test]
+    fn a_card_merged_and_removed_before_a_board_looked_is_delivered_by_its_last_report() {
+        let f = Fixture::new("strategy-unseen");
+        let c = cols(&f);
+        let s = f.forum.strategy_start(&req(&f, None, c[0].id, "shell-1"), &|_| {}, 5).unwrap();
+        let wt = s.card.worktree.clone();
+        std::fs::write(Path::new(&wt).join("feature.txt"), "x").unwrap();
+        git(&wt, &["add", "feature.txt"]);
+        git(&wt, &["commit", "-qm", "feature"]);
+        report(&s.stage, "done", "Built\n");
+        f.forum.collect(6).unwrap(); // the poll, with no board in sight
+        git(&f.repo, &["merge", "-q", "--no-ff", "-m", "merge", "feat/drop-files"]);
+        gitops::cleanup(&f.repo, "main", "feat/drop-files", None).unwrap();
+        let b = f.forum.strategy_board(BOARD, 8).unwrap();
+        assert_eq!(b.delivered.iter().map(|k| k.id).collect::<Vec<_>>(), [s.card.id]);
+    }
+
+    #[test]
+    fn a_delivered_cards_agent_left_open_doesnt_hold_up_the_next_delivery() {
+        let f = Fixture::new("strategy-next-delivery");
+        let c = cols(&f);
+        let commit = |wt: &str, name: &str| {
+            std::fs::write(Path::new(wt).join(name), "x").unwrap();
+            git(wt, &["add", name]);
+            git(wt, &["commit", "-qm", name]);
+        };
+        let a = f.forum.strategy_start(&req(&f, None, c[0].id, "shell-1"), &|_| {}, 5).unwrap();
+        commit(&a.card.worktree, "a.txt");
+        let d = f.forum.strategy_start(&req(&f, Some(a.card.id), c[4].id, "shell-2"), &|_| {}, 6).unwrap();
+        git(&f.repo, &["merge", "-q", "--no-ff", "-m", "merge", "feat/drop-files"]);
+        gitops::cleanup(&f.repo, "main", "feat/drop-files", None).unwrap();
+        report(&d.stage, "done", "Merged\n");
+        assert!(f.forum.strategy_board(BOARD, 7).unwrap().delivered.iter().any(|k| k.id == a.card.id));
+        // shell-2's agent is still open, idle: its run hasn't ended
+        let b = f.forum.strategy_start(&StartStage { new: Some(NewWorktree { repo: f.repo.clone(), name: "Other".into() }), ..req(&f, None, c[0].id, "shell-3") }, &|_| {}, 8).unwrap();
+        commit(&b.card.worktree, "b.txt");
+        let rows = f.forum.strategy_delivery_check(BOARD, b.card.id).unwrap().rows;
+        assert!(rows.iter().all(|r| r.ok), "{rows:?}");
     }
 }

@@ -217,6 +217,10 @@ pub fn cleanup(repo: &str, target: &str, branch: &str, merged_as: Option<&str>) 
         if wt == repo {
             return Err(format!("{branch} is checked out in the main checkout. Switch it to another branch first."));
         }
+        // Refused before anything is kept: `git worktree remove` would refuse it, and leave the copies behind
+        if !git_sync(&wt, &strs(&["status", "--porcelain"]))?.trim().is_empty() {
+            return Err(format!("{wt} has changes that aren't committed, so it's staying. Commit them, or throw them away, first."));
+        }
         kept = keep_local(repo, &wt, branch)?;
         git_sync(repo, &strs(&["worktree", "remove", &wt]))?;
     }
@@ -653,13 +657,20 @@ mod tests {
     #[test]
     fn cleaning_up_leaves_a_worktree_with_uncommitted_work() {
         let r = Repo::new();
+        std::fs::write(Path::new(&r.main).join(".gitignore"), ".env\n").unwrap();
+        r.run(&["add", ".gitignore"]);
+        r.run(&["commit", "-q", "-m", "ignore"]);
         let tip = work(&r, "b", "new.txt", "new\n", true);
         merge(&merging(&r, "b", &tip)).unwrap();
         let note = Path::new(&r.path("wt-b")).join("note.txt");
         std::fs::write(&note, "keep\n").unwrap();
-        assert!(cleanup(&r.main, "main", "b", None).is_err());
+        std::fs::write(Path::new(&r.path("wt-b")).join(".env"), "SECRET=1\n").unwrap();
+        for _ in 0..2 {
+            assert!(cleanup(&r.main, "main", "b", None).unwrap_err().contains("aren't committed"));
+        }
         assert!(note.exists());
         assert!(branch_exists(&r.main, "b"), "nothing half done");
+        assert!(!Path::new(&r.main).join(".pretorium/kept").exists(), "nothing kept for a worktree that stays");
     }
 
     #[test]

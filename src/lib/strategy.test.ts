@@ -28,6 +28,8 @@ test("a queued start waits for the agent before it, and says so when that one wo
   expect(cardState(card([stage({ state: "done" }), q]), sh()).id).toBe("queued");
   expect(cardState(card([stage({ state: "problem" }), q]), sh()).id).toBe("didnt-start");
   expect(cardState(card([stage({ run: run({ endedAt: 5 }) }), q]), undefined).id).toBe("didnt-start");
+  const refused = cardState(card([stage({ state: "done" }), { ...q, summary: "Nothing to deliver" }]), sh());
+  expect([refused.id, refused.line]).toEqual(["didnt-start", "codex couldn't start: Nothing to deliver"]);
 });
 
 test("the tally counts what needs you, what's ready and what's working", () => {

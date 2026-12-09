@@ -60,6 +60,8 @@ export function cardState(c: Card, shell: ShellNow, name: (agent: string) => str
   const q = queuedStage(c);
   const st = (id: CardStateId, label: string, tone: CardState["tone"], line = ""): CardState => ({ id, label, line, tone });
   if (q) {
+    // Its start was refused when its turn came: why, from the backend
+    if (q.summary) return st("didnt-start", "Didn't start", "hot", `${name(q.agent)} couldn't start: ${q.summary}`);
     // It waits for the agent before it to be done; anything else and it won't start by itself
     const waiting = !s || s.state === "done" || (s.state === "started" && !s.run?.endedAt);
     return waiting

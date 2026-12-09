@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{main_checkout, print_json, Args, Fail, Out};
-use crate::forum::gitops;
+use crate::forum::{gitops, local};
 use crate::forum::strategy::{self, StageFile};
 
 pub fn run(args: &Args) -> Out {
@@ -97,6 +97,12 @@ fn clean(dirs: &[PathBuf], id: i64) -> Result<(StageFile, Option<String>), Fail>
         return Err(Fail::Error(format!("Only a delivery cleans up, from the main checkout: stage {id} ({}) works in the worktree itself.", f.column)));
     }
     let kept = gitops::cleanup(&f.repo, &f.target, &f.branch, None).map_err(Fail::Error)?;
+    // As the Forum's cleanup does: the branch's local pull request is merged, its issue done, and neither points at it now
+    let repo = Path::new(&f.repo);
+    let merged = crate::git_sync(&f.repo, &["rev-parse".into(), format!("refs/heads/{}", f.target)]).map(|s| s.trim().to_string()).map_err(Fail::Error)?;
+    let now = crate::forum::now_ms();
+    local::mark_merged(repo, &f.branch, &merged, now).map_err(Fail::Error)?;
+    local::clear_work(repo, &f.branch, now).map_err(Fail::Error)?;
     Ok((f, kept))
 }
 
@@ -151,5 +157,30 @@ mod tests {
         for d in [wt, main] {
             std::fs::remove_dir_all(d).unwrap();
         }
+    }
+
+    #[test]
+    fn a_delivery_cleaning_up_merges_its_local_pull_request_and_lets_go_of_the_issue() {
+        let main = dir("clean-main");
+        let wt = main.with_file_name(format!("{}-wt", main.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&wt);
+        let (m, w) = (main.to_string_lossy().into_owned(), wt.to_string_lossy().into_owned());
+        let git = |d: &str, a: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]).args(a).current_dir(d).status().unwrap().success());
+        git(&m, &["init", "-q", "-b", "main"]);
+        git(&m, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        git(&m, &["worktree", "add", "-q", "-b", "feat/x", &w]);
+        std::fs::write(wt.join("x.txt"), "x").unwrap();
+        git(&w, &["add", "x.txt"]);
+        git(&w, &["commit", "-q", "-m", "x"]);
+        git(&m, &["merge", "-q", "--no-ff", "-m", "merge", "feat/x"]);
+        let issue = local::task_create(&main, "Do x", "", 1).unwrap();
+        local::task_set_work(&main, issue.num, "feat/x", &w, 2).unwrap();
+        let f = StageFile { stage: 7, column: "Delivery".into(), note: "delivery.md".into(), repo: m.clone(), worktree: w.clone(), branch: "feat/x".into(), target: "main".into(), state: "started".into(), summary: String::new() };
+        strategy::write_stage(&main, &f).unwrap();
+        clean(std::slice::from_ref(&main), 7).ok().unwrap();
+        assert!(!wt.exists());
+        let t = local::task_get(&main, issue.num).unwrap();
+        assert_eq!((t.state.as_str(), t.branch), ("done", None));
+        std::fs::remove_dir_all(&main).unwrap();
     }
 }
