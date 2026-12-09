@@ -15,6 +15,7 @@ pub mod github;
 pub mod gitops;
 pub mod local;
 pub mod store;
+pub mod strategy;
 
 /// Shared: a check's thread keeps it to record how the check ended.
 pub type Shared = Arc<Forum>;
@@ -25,6 +26,7 @@ pub struct Forum {
     repos: Mutex<HashMap<String, Arc<Mutex<()>>>>, // one change to a repo at a time, whichever window asks
     tracks: Mutex<HashMap<String, (i64, RunTrack)>>, // live runs, by shell id
     running: Mutex<HashMap<i64, i32>>,               // checks going, by id: their process group
+    collected: Mutex<Option<Instant>>,               // Strategy's reports last read (see `strategy::collect`)
 }
 
 pub fn now_ms() -> i64 {
@@ -54,7 +56,7 @@ pub struct Started {
 impl Forum {
     /// A Forum over `db`, keeping its files in `dir`.
     pub fn new(db: Res<Connection>, dir: PathBuf) -> Forum {
-        Forum { db: Mutex::new(db), dir, repos: Default::default(), tracks: Default::default(), running: Default::default() }
+        Forum { db: Mutex::new(db), dir, repos: Default::default(), tracks: Default::default(), running: Default::default(), collected: Default::default() }
     }
 
     pub fn db<T>(&self, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
@@ -69,13 +71,18 @@ impl Forum {
     /// Give a task its branch and worktree if it has none (or a branch a worktree), and record a run in it. Starting the
     /// agent is the caller's: it's typed into the shell `shell_id`, which a window spawns when it shows the terminal.
     pub fn start_run(&self, r: StartRun, now: i64) -> Res<Started> {
+        let lock = self.repo_lock(&r.repo);
+        let _one_at_a_time = lock.lock().unwrap();
+        self.start_run_locked(r, now)
+    }
+
+    /// `start_run`, with the repo's lock already held.
+    fn start_run_locked(&self, r: StartRun, now: i64) -> Res<Started> {
         // It names a folder here, and it comes from a window
         if r.shell_id.is_empty() || !r.shell_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return Err(format!("Bad shell id: {}", r.shell_id));
         }
         let repo = r.repo.clone();
-        let lock = self.repo_lock(&repo);
-        let _one_at_a_time = lock.lock().unwrap();
         // Read under the lock: it may have changed while waiting. A task is the repo's local issue L-<task_id>.
         let task = r.task_id.map(|n| local::task_get(Path::new(&repo), n)).transpose()?;
         let (branch, path) = match &task {
@@ -226,19 +233,34 @@ fn import_all(conn: &Connection) {
     }
 }
 
-/// `pty_status`'s poll: move the live runs along, and write down what happened off the main path.
+/// `pty_status`'s poll: move the live runs along, read what Strategy's agents reported, and write down what happened, off
+/// the main path. Every window polls every second: the reports are read once a second at most.
 pub fn on_poll(app: &AppHandle, now: Instant, presence: impl Fn(&str) -> Presence) {
     let Some(forum) = app.try_state::<Shared>() else { return };
     let events = forum.observe(now, presence);
-    if events.is_empty() {
+    let collect = {
+        let mut at = forum.collected.lock().unwrap();
+        let due = at.is_none_or(|t| now.saturating_duration_since(t) >= std::time::Duration::from_secs(1));
+        if due {
+            *at = Some(now);
+        }
+        due
+    };
+    if events.is_empty() && !collect {
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(e) = app.state::<Shared>().record(&events, now_ms()) {
-            eprintln!("forum: {e}");
+        let forum = app.state::<Shared>();
+        if !events.is_empty() {
+            if let Err(e) = forum.record(&events, now_ms()) {
+                eprintln!("forum: {e}");
+            }
         }
-        let _ = app.emit("tasks-changed", ());
+        let reported = collect && forum.collect(now_ms()).unwrap_or_else(|e| (eprintln!("strategy: {e}"), false).1);
+        if !events.is_empty() || reported {
+            let _ = app.emit("tasks-changed", ());
+        }
     });
 }
 

@@ -1,0 +1,121 @@
+//! `pretorium stage`: how an agent that Strategy started says how its step went. The stage is described in
+//! `.pretorium/strategy/stage.json` of the checkout the agent started in (see forum::strategy); this updates it, and the
+//! app reads it on its next look. Works with the app closed.
+use std::path::{Path, PathBuf};
+
+use super::{main_checkout, print_json, Args, Fail, Out};
+use crate::forum::strategy::{self, StageFile};
+
+pub fn run(args: &Args) -> Out {
+    args.only(&[])?;
+    let start = match args.get("repo") {
+        Some(r) => PathBuf::from(r),
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    let dirs = checkouts(&start);
+    match args.pos.first().map(String::as_str) {
+        None | Some("show") => show(args, &dirs),
+        Some(state @ ("done" | "problem")) => {
+            let id = args.pos.get(1).and_then(|n| n.parse::<i64>().ok()).ok_or_else(|| Fail::Usage(format!("which stage? pretorium stage {state} <number from your prompt>")))?;
+            let summary = args.pos[2..].join(" ");
+            if state == "problem" && summary.trim().is_empty() {
+                return Err(Fail::Usage("say what's wrong: pretorium stage problem <number> \"what's wrong\"".into()));
+            }
+            let (_, f) = report(&dirs, id, state, &summary)?;
+            println!("Stage {id} ({}) is reported {}. Pretorium shows it on the board; the user decides what's next.", f.column, if state == "done" { "done" } else { "as having a problem" });
+            Ok(())
+        }
+        Some(s) => Err(Fail::Usage(format!("unknown command stage {s}"))),
+    }
+}
+
+/// Where a stage can be described: the checkout `start` is in, then its repo's main one (Delivery's agent starts there).
+fn checkouts(start: &Path) -> Vec<PathBuf> {
+    let top = crate::git_sync(&start.to_string_lossy(), &["rev-parse".into(), "--show-toplevel".into()]).ok().map(|t| PathBuf::from(t.trim()));
+    let main = main_checkout(start).ok();
+    let mut out: Vec<PathBuf> = top.into_iter().chain(main).collect();
+    out.dedup();
+    out
+}
+
+fn show(args: &Args, dirs: &[PathBuf]) -> Out {
+    let found: Vec<(&PathBuf, StageFile)> = dirs.iter().filter_map(|d| strategy::read_stage(d).map(|f| (d, f))).collect();
+    if args.json().is_some() {
+        print_json(&found.iter().map(|(d, f)| serde_json::json!({ "dir": d, "stage": f })).collect::<Vec<_>>());
+        return Ok(());
+    }
+    if found.is_empty() {
+        return Err(Fail::NotFound("There's no Strategy stage here. Only agents that Strategy starts have one.".into()));
+    }
+    for (d, f) in found {
+        println!("Stage {}: {}, {} ({}).", f.stage, f.column, f.branch, f.state);
+        println!("Write your note to {}, then run: pretorium stage done {} \"one line on how it went\"", Path::new(".pretorium/strategy").join(&f.note).display(), f.stage);
+        let notes: Vec<String> = std::fs::read_dir(strategy::folder(d).map_err(Fail::Error)?)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".md"))
+            .collect();
+        if !notes.is_empty() {
+            println!("Notes in .pretorium/strategy: {}", notes.join(", "));
+        }
+    }
+    Ok(())
+}
+
+/// Report stage `id` as `state` with `summary`, in whichever of `dirs` describes it. Refused for another stage's file
+/// (an agent from an earlier step, resumed), and until the stage's note is written: the next step reads it.
+fn report<'a>(dirs: &'a [PathBuf], id: i64, state: &str, summary: &str) -> Result<(&'a Path, StageFile), Fail> {
+    let found: Vec<(&PathBuf, StageFile)> = dirs.iter().filter_map(|d| strategy::read_stage(d).map(|f| (d, f))).collect();
+    let Some((dir, mut f)) = found.iter().find(|(_, f)| f.stage == id).cloned() else {
+        let here = found.iter().map(|(_, f)| f.stage.to_string()).collect::<Vec<_>>();
+        return Err(Fail::NotFound(match here.as_slice() {
+            [] => "There's no Strategy stage here. Only agents that Strategy starts have one.".into(),
+            _ => format!("Stage {id} isn't the one here (that's {}): the card has moved on, so this report would go to someone else's step.", here.join(" and ")),
+        }));
+    };
+    if strategy::read_note(dir, &f.note).trim().is_empty() {
+        return Err(Fail::Error(format!("Write .pretorium/strategy/{} first: the next step reads it. Then report again.", f.note)));
+    }
+    f.state = state.into();
+    f.summary = strategy::cap_summary(summary);
+    strategy::write_stage(dir, &f).map_err(Fail::Error)?;
+    Ok((dir.as_path(), f))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pretorium-stage-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    fn stage(id: i64) -> StageFile {
+        StageFile { stage: id, column: "Design".into(), note: "design.md".into(), state: "started".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_report_needs_its_note_and_its_own_stage() {
+        let (wt, main) = (dir("wt"), dir("main"));
+        strategy::write_stage(&wt, &stage(3)).unwrap();
+        strategy::write_stage(&main, &stage(9)).unwrap();
+        let dirs = vec![wt.clone(), main.clone()];
+        assert!(matches!(report(&dirs, 4, "done", ""), Err(Fail::NotFound(m)) if m.contains("3 and 9")));
+        assert!(matches!(report(&dirs, 3, "done", ""), Err(Fail::Error(m)) if m.contains("design.md first")));
+        std::fs::write(strategy::folder(&wt).unwrap().join("design.md"), "The plan\n").unwrap();
+        let (at, f) = report(&dirs, 3, "done", "  Mockups   done ").ok().unwrap();
+        assert_eq!((at, f.summary.as_str()), (wt.as_path(), "Mockups done"));
+        assert_eq!(strategy::read_stage(&wt).unwrap().state, "done");
+        assert_eq!(strategy::read_stage(&main).unwrap().state, "started", "the other stage is untouched");
+        // Delivery's, from inside the worktree: found in the main checkout
+        std::fs::write(strategy::folder(&main).unwrap().join("design.md"), "x").unwrap();
+        assert_eq!(report(&dirs, 9, "problem", "conflicts").ok().unwrap().0, main.as_path());
+        for d in [wt, main] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+}

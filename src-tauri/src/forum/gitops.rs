@@ -35,8 +35,8 @@ pub fn worktree_of_branch(repo: &str, branch: &str) -> String {
     format!("{repo}-{name}")
 }
 
-/// `git worktree list --porcelain`: (path, branch) of those on a branch.
-fn worktrees(repo: &str) -> Res<Vec<(String, String)>> {
+/// `git worktree list --porcelain`: (path, branch) of those on a branch, the main checkout first.
+pub fn worktrees(repo: &str) -> Res<Vec<(String, String)>> {
     let out = git_sync(repo, &strs(&["worktree", "list", "--porcelain"]))?;
     Ok(out
         .split("\n\n")

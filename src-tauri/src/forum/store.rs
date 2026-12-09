@@ -106,6 +106,58 @@ const MIGRATIONS: &[&str] = &["
     DROP TABLE runs;
     ALTER TABLE runs_new RENAME TO runs;
     CREATE INDEX runs_open ON runs (shell_id) WHERE ended_at IS NULL;
+", "
+    -- Strategy (see strategy.rs): a board per workspace folder. Its columns' agents and prompts live here, never in a repo.
+    CREATE TABLE strategy_columns (
+        id INTEGER PRIMARY KEY,
+        board TEXT NOT NULL,
+        pos INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        agent TEXT NOT NULL DEFAULT '',  -- its command (claude, codex, ...); '' = no agent
+        prompt TEXT NOT NULL DEFAULT '',
+        ask TEXT NOT NULL DEFAULT '',    -- the question the move sheet asks
+        note TEXT NOT NULL DEFAULT '',   -- the file its agent writes, in .pretorium/strategy
+        back_to INTEGER,                 -- where a card goes when its agent finds a problem; none = the column before
+        delivers INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX strategy_columns_board ON strategy_columns (board, pos);
+    -- A worktree on a board. What git can say (its size, commits, conflicts) isn't kept here.
+    CREATE TABLE strategy_cards (
+        id INTEGER PRIMARY KEY,
+        board TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        worktree TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        tip TEXT NOT NULL DEFAULT '',    -- last seen, to tell whether main has it once the branch is gone
+        title TEXT NOT NULL,
+        brief TEXT NOT NULL DEFAULT '',
+        column_id INTEGER,               -- none: on the shelf
+        moved_at INTEGER NOT NULL,
+        merged_sha TEXT,
+        delivered_at INTEGER,
+        created_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX strategy_cards_live ON strategy_cards (board, worktree) WHERE delivered_at IS NULL;
+    -- One visit of a card to a column. The latest is the card's current one.
+    CREATE TABLE strategy_stages (
+        id INTEGER PRIMARY KEY,
+        card_id INTEGER NOT NULL,
+        column_id INTEGER,
+        column_name TEXT NOT NULL,       -- as it was: columns can be renamed and removed
+        note_file TEXT NOT NULL DEFAULT '',
+        agent TEXT NOT NULL DEFAULT '',
+        input TEXT NOT NULL DEFAULT '',  -- what you wrote in the move sheet
+        prompt TEXT NOT NULL DEFAULT '', -- as you saw it, without the text Pretorium adds
+        dir TEXT NOT NULL DEFAULT '',    -- the checkout its agent starts in
+        shell_id TEXT,
+        run_id INTEGER,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'started', 'done', 'problem')),
+        summary TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',   -- a copy of what its agent wrote: the worktree goes, this stays
+        created_at INTEGER NOT NULL,
+        reported_at INTEGER
+    );
+    CREATE INDEX strategy_stages_card ON strategy_stages (card_id);
 "];
 
 /// Bring a connection to the current schema, each step whole or not at all.
@@ -234,6 +286,10 @@ pub fn run_insert(conn: &Connection, r: &NewRun, now: i64) -> Res<Run> {
         run,
     )
     .map_err(err)
+}
+
+pub fn run_get(conn: &Connection, id: i64) -> Res<Option<Run>> {
+    conn.query_row(&format!("SELECT {RUN} FROM runs WHERE id = ?1"), [id], run).optional().map_err(err)
 }
 
 /// A repo's runs, latest first. Enough to show what's going on, not its whole history.
@@ -535,6 +591,23 @@ mod tests {
         task_create(&c, "/r", "Keep me", "", 1).unwrap();
         migrate(&mut c).unwrap();
         assert_eq!(task_list(&c, "/r").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_database_of_the_last_release_keeps_its_runs_and_gains_strategy() {
+        let mut c = Connection::open_in_memory().unwrap();
+        for (i, sql) in MIGRATIONS[..3].iter().enumerate() {
+            c.execute_batch(sql).unwrap();
+            c.pragma_update(None, "user_version", (i + 1) as i64).unwrap();
+        }
+        let r = NewRun { task_id: Some(4), repo: "/r", branch: "b", worktree: "/r-b", shell_id: "s", agent: "claude" };
+        run_insert(&c, &r, 1).unwrap();
+        migrate(&mut c).unwrap();
+        assert_eq!(version(&c), 4);
+        assert_eq!(run_list(&c, "/r").unwrap()[0].task_id, Some(4));
+        c.execute("INSERT INTO strategy_cards (board, repo, worktree, branch, title, moved_at, created_at) VALUES ('/w', '/r', '/r-b', 'b', 'B', 1, 1)", []).unwrap();
+        let twice = c.execute("INSERT INTO strategy_cards (board, repo, worktree, branch, title, moved_at, created_at) VALUES ('/w', '/r', '/r-b', 'b', 'B', 1, 1)", []);
+        assert!(twice.is_err(), "a worktree is on a board once");
     }
 
     #[test]
