@@ -64,7 +64,7 @@
   });
 
   const shellOf = (c: Card) => shells.all[currentStage(c)?.shellId ?? ""];
-  const states = $derived(new Map((board?.cards ?? []).map((c) => [c.id, cardState(c, shellOf(c))])));
+  const states = $derived(new Map((board?.cards ?? []).map((c) => [c.id, cardState(c, shellOf(c), agentName)])));
   const count = $derived(tally([...states.values()]));
   const shelved = $derived(board ? shelf(repoList, board.cards) : []);
   const cardsIn = (col: number) => (board?.cards ?? []).filter((c) => c.columnId === col);

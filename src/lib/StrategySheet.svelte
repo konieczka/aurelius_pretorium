@@ -27,9 +27,13 @@
   const branch = $derived(card?.branch ?? branchFor(title));
   const segs = $derived(col ? fillPrompt(col.prompt, { input, handoff: card ? handoff(card) : "", branch, main }) : []);
   const files = $derived(card ? [...new Set([...(card.brief ? ["brief.md"] : []), ...card.stages.filter((s) => s.note && s.noteFile).map((s) => s.noteFile)])] : []);
-  const working = $derived(stage?.shellId && shells.all[stage.shellId]?.busy ? agentName(stage.agent) : "");
+  const live = $derived(stage?.shellId ? shells.all[stage.shellId] : undefined);
+  const working = $derived(live && (live.busy || live.asking) ? agentName(stage!.agent) : "");
+  let wait = $state(true); // with an agent still working: start this one when it's done, rather than stop it now
+  const queue = $derived(!!working && wait);
   const canStart = $derived(!!col?.agent && !col.delivers && (!!card || !!title.trim()));
-  const verb = $derived(card ? (from?.id === col?.id ? `Start ${col?.name} again` : `Move to ${col?.name}`) : "New worktree");
+  const back = $derived(!!from && !!col && columnIndex(board.columns, col.id) < columnIndex(board.columns, from.id));
+  const verb = $derived(card ? (from?.id === col?.id ? `Start ${col?.name} again` : `${back ? "Send back" : "Move"} to ${col?.name}`) : "New worktree");
 
   $effect(() => {
     const r = repo;
@@ -40,7 +44,7 @@
     if (!canStart || busy) return;
     busy = true;
     try {
-      const req = { board: at, card: card?.id ?? null, new: card ? null : { repo, name: title.trim() }, column: col.id, agent: col.agent, input: input.trim(), prompt: promptText(segs) };
+      const req = { board: at, card: card?.id ?? null, new: card ? null : { repo, name: title.trim() }, column: col.id, agent: col.agent, input: input.trim(), prompt: promptText(segs), queue };
       if (await startStage(req, card)) onclose();
     } catch (e) {
       fail(e);
@@ -112,8 +116,14 @@
       <span class="br">{branch} from {main}</span>
     </div>
   {/if}
-  {#if working && col?.agent}
-    <p class="note">{working} is still working here. Starting stops it.</p>
+  {#if working && canStart}
+    <div class="field-row">
+      <span class="lab">{working} is still working here</span>
+      <div class="choice" role="radiogroup" aria-label="When to start">
+        <label><input type="radio" name="when" value={true} bind:group={wait} />Start {agentName(col.agent)} when it's done</label>
+        <label><input type="radio" name="when" value={false} bind:group={wait} />Stop {working} and start now</label>
+      </div>
+    </div>
   {/if}
   {#if col?.delivers}
     <p class="note">Delivery's agent can't be started from here yet: the card only moves.</p>
@@ -129,12 +139,28 @@
     </div>
   {/if}
   <div class="acts">
-    {#if canStart}<button class="btn pri big" type="button" disabled={busy} onclick={start}>Start {agentName(col.agent)}<kbd>⌘↩</kbd></button>{/if}
+    {#if canStart}<button class="btn pri big" type="button" disabled={busy} onclick={start}>{queue ? "Queue" : "Start"} {agentName(col.agent)}<kbd>⌘↩</kbd></button>{/if}
     <button class="btn big" type="button" disabled={busy || (!card && !title.trim())} onclick={only}>{card ? "Move without starting" : "Create without starting"}</button>
   </div>
 </div>
 
 <style>
+  .choice {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+  }
+  .choice label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+  }
+  .choice input {
+    margin: 0;
+    accent-color: var(--primary);
+  }
   .pop {
     position: absolute;
     z-index: 6;

@@ -98,6 +98,22 @@
 
   export const focusTerm = (tabId: string) => entries.get(tabId)?.term.focus();
 
+  /** Start shell `tabId` with no terminal on screen (a Strategy step that waited its turn). Its view is made off screen:
+   * agents ask the terminal their colours as they start, and only a view answers. A terminal showing it later takes the
+   * view; else it's let go on the usual timer, and the shell runs on. */
+  export function startHidden(tabId: string, cwd: string) {
+    if (entries.has(tabId)) return;
+    let box = document.getElementById("hidden-terms");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "hidden-terms";
+      box.style.cssText = "position: fixed; left: -10000px; top: 0; width: 900px; height: 600px; visibility: hidden";
+      document.body.appendChild(box);
+    }
+    const e = create(tabId, cwd, box);
+    releasing.set(tabId, setTimeout(() => entries.get(tabId) === e && e.host.parentElement === box && disposeTerm(tabId, false), RELEASE_MS));
+  }
+
   // Shell-quote a path the way Terminal.app does a dropped file: backslashes before the special characters.
   const shellEscape = (p: string) => p.replace(/[\s!"#$&'()*;<>?[\\\]`{|}^~]/g, "\\$&");
 

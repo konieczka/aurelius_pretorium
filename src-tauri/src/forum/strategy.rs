@@ -360,6 +360,17 @@ pub struct StartStage {
     pub queue: bool, // start once the agent there now is done
 }
 
+/// A start waiting for the agent before it, on any board, and how that one's step stands.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Queued {
+    pub board: String,
+    pub stage: i64,
+    pub agent: String,
+    pub before_state: Option<String>,
+    pub before_shell: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StageStarted {
@@ -500,6 +511,22 @@ impl Forum {
         self.start_locked(req, &repo, end_shell, now)
     }
 
+    /// Every board's starts waiting for their turn: each window looks, so whichever is open starts one when it's due.
+    pub fn strategy_queued(&self) -> Res<Vec<Queued>> {
+        self.db(|c| {
+            let mut q = c
+                .prepare(
+                    "SELECT k.board, q.id, q.agent,
+                        (SELECT p.state FROM strategy_stages p WHERE p.card_id = k.id AND p.state != 'queued' ORDER BY p.id DESC LIMIT 1),
+                        (SELECT p.shell_id FROM strategy_stages p WHERE p.card_id = k.id AND p.state != 'queued' ORDER BY p.id DESC LIMIT 1)
+                     FROM strategy_stages q JOIN strategy_cards k ON k.id = q.card_id WHERE q.state = 'queued' AND k.delivered_at IS NULL",
+                )
+                .map_err(err)?;
+            let rows = q.query_map([], |r| Ok(Queued { board: r.get(0)?, stage: r.get(1)?, agent: r.get(2)?, before_state: r.get(3)?, before_shell: r.get(4)? })).map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)
+        })
+    }
+
     /// Start the stage that was queued as `stage`, if it still is: whichever window asks first gets it; None for the rest.
     pub fn strategy_start_queued(&self, board: &str, stage_id: i64, end_shell: &dyn Fn(&str), now: i64) -> Res<Option<StageStarted>> {
         let Some(q) = self.db(|c| c.query_row(&format!("SELECT {STAGE} FROM strategy_stages WHERE id = ?1 AND state = 'queued'"), [stage_id], stage).optional().map_err(err))? else {
@@ -524,9 +551,8 @@ impl Forum {
             prompt: q.prompt.clone(),
             queue: false,
         };
-        let started = self.start_locked(&req, &card.repo, end_shell, now)?;
-        self.db(|c| c.execute("DELETE FROM strategy_stages WHERE id = ?1", [stage_id]).map_err(err))?;
-        Ok(Some(started))
+        // It replaces the queued stage (see start_locked)
+        Ok(Some(self.start_locked(&req, &card.repo, end_shell, now)?))
     }
 
     /// Everything that can refuse is checked first, so that a refusal leaves the agent already there alone. Then the card's
@@ -611,6 +637,8 @@ impl Forum {
         }
         let setup = !card.stages.iter().any(|s| s.run.as_ref().is_some_and(|r| r.agent_seen_at.is_some()));
         let s = self.db(|c| {
+            // Started now, a start that was waiting for its turn is off
+            c.execute("DELETE FROM strategy_stages WHERE card_id = ?1 AND state = 'queued'", [card.id]).map_err(err)?;
             c.execute("UPDATE strategy_cards SET brief = ?2, branch = ?3 WHERE id = ?1", params![card.id, brief, branch]).map_err(err)?;
             c.query_row(
                 &format!(
@@ -831,6 +859,11 @@ pub async fn strategy_start(app: AppHandle, req: StartStage) -> Res<StageStarted
 }
 
 #[tauri::command]
+pub async fn strategy_queued(app: AppHandle) -> Res<Vec<Queued>> {
+    super::with(app, move |f| f.strategy_queued()).await
+}
+
+#[tauri::command]
 pub async fn strategy_start_queued(app: AppHandle, board: String, stage: i64) -> Res<Option<StageStarted>> {
     let a = app.clone();
     change(app, move |f| f.strategy_start_queued(&board, stage, &|id| crate::end_shell(&a, id), super::now_ms())).await
@@ -979,11 +1012,18 @@ mod tests {
         let q = f.forum.strategy_start(&StartStage { queue: true, ..req(&f, Some(s.card.id), c[1].id, "shell-2") }, &|_| panic!("a queue ends nothing"), 6).unwrap();
         assert_eq!((q.stage.state.as_str(), q.prompt_path.is_none()), ("queued", true));
         assert_eq!(q.card.column_id, Some(c[1].id));
+        let listed = f.forum.strategy_queued().unwrap();
+        assert_eq!(listed.iter().map(|x| (x.stage, x.before_state.as_deref(), x.before_shell.as_deref())).collect::<Vec<_>>(), [(q.stage.id, Some("started"), Some("shell-1"))]);
         let first = f.forum.strategy_start_queued(BOARD, q.stage.id, &|_| {}, 7).unwrap();
         assert!(first.is_some_and(|x| x.stage.state == "started" && x.stage.shell_id.as_deref() == Some("shell-2")));
         assert!(f.forum.strategy_start_queued(BOARD, q.stage.id, &|_| {}, 8).unwrap().is_none(), "the second window gets nothing");
         let card = &f.forum.strategy_board(BOARD, 9).unwrap().cards[0];
         assert_eq!(card.stages.iter().map(|s| s.state.as_str()).collect::<Vec<_>>(), ["started", "started"]);
+        assert!(f.forum.strategy_queued().unwrap().is_empty());
+        // Starting now drops a queued start
+        let q = f.forum.strategy_start(&StartStage { queue: true, ..req(&f, Some(card.id), c[2].id, "shell-4") }, &|_| {}, 10).unwrap();
+        f.forum.strategy_start(&req(&f, Some(card.id), c[2].id, "shell-5"), &|_| {}, 10).unwrap();
+        assert!(f.forum.strategy_start_queued(BOARD, q.stage.id, &|_| {}, 10).unwrap().is_none());
         // Placing the card elsewhere drops a queued start
         let q = f.forum.strategy_start(&StartStage { queue: true, ..req(&f, Some(card.id), c[2].id, "shell-3") }, &|_| {}, 10).unwrap();
         f.forum.strategy_place(&Place { board: BOARD.into(), repo: f.repo.clone(), worktree: card.worktree.clone(), title: "x".into(), column: Some(c[0].id) }, 11).unwrap();

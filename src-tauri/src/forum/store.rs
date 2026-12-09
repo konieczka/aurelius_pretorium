@@ -140,7 +140,7 @@ const MIGRATIONS: &[&str] = &["
     CREATE UNIQUE INDEX strategy_cards_live ON strategy_cards (board, worktree) WHERE delivered_at IS NULL;
     -- One visit of a card to a column. The latest is the card's current one.
     CREATE TABLE strategy_stages (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: its number is in an agent's prompt
         card_id INTEGER NOT NULL,
         column_id INTEGER,
         column_name TEXT NOT NULL,       -- as it was: columns can be renamed and removed

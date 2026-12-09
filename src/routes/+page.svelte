@@ -19,6 +19,7 @@
   import { createBoard, initWorkspaces, moveFocusedToBoard, openFolder, pickFolder, save, stepBoard, ws } from "$lib/workspaces.svelte";
   import { initUpdates } from "$lib/updates";
   import { shells, watchAgents } from "$lib/agents.svelte";
+  import { watchQueue } from "$lib/strategyActions";
   import { changeCount, git, pull, push, refreshGit, watchGit } from "$lib/GitPanel.svelte";
   import { saveEditor } from "$lib/Editor.svelte";
   import { browserGo, focusAddress } from "$lib/Browser.svelte";
@@ -56,6 +57,7 @@
   $effect(save);
   $effect(() => noteFocus(app.focused));
   $effect(watchAgents);
+  $effect(watchQueue);
   $effect(trackActivity);
   $effect(watchInfra);
   // Source Control is on the scope: a checkout (or a branch) of one of the workspace's repos.

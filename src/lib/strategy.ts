@@ -53,14 +53,16 @@ export type CardState = { id: CardStateId; label: string; line: string; tone: "h
 type ShellNow = Pick<Shell, "agent" | "busy" | "asking" | "doing" | "about"> | undefined;
 
 /** What a card shows, first match wins. An agent's question beats its report: it's waiting on you now. */
-export function cardState(c: Card, shell: ShellNow): CardState {
+export function cardState(c: Card, shell: ShellNow, name: (agent: string) => string = (a) => a): CardState {
   const s = currentStage(c);
   const q = queuedStage(c);
   const st = (id: CardStateId, label: string, tone: CardState["tone"], line = ""): CardState => ({ id, label, line, tone });
   if (q) {
     // It waits for the agent before it to be done; anything else and it won't start by itself
     const waiting = !s || s.state === "done" || (s.state === "started" && !s.run?.endedAt);
-    return waiting ? st("queued", `Queued: ${q.agent} starts when ${s?.agent ?? "the agent"} is done`, "rest") : st("didnt-start", "Didn't start", "hot", `${s?.columnName ?? "The step before"} didn't finish`);
+    return waiting
+      ? st("queued", "Queued", "rest", `${name(q.agent)} starts when ${s ? name(s.agent) : "the agent before"} is done`)
+      : st("didnt-start", "Didn't start", "hot", `${name(q.agent)} was to start after ${s?.columnName ?? "the step before"}, which didn't finish`);
   }
   if (!s) return st("placed", "Not started", "rest");
   if (shell?.asking === "approval") return st("approval", "Wants your approval", "hot", shell.about ?? "");
