@@ -156,6 +156,12 @@
   const leave = (e: DragEvent) => !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null) && (over = null);
   const closeSheet = () => ((sheet = null), look());
   const closeSettings = () => ((settings = null), look());
+  /** A popover opens rightwards from its column, or leftwards from its right edge when it wouldn't fit in the page. */
+  function fit(el: HTMLElement) {
+    const pop = el.firstElementChild as HTMLElement | null;
+    const page = el.closest(".strategy")?.getBoundingClientRect();
+    if (pop && page && el.getBoundingClientRect().left + pop.offsetWidth > page.right) el.classList.add("right");
+  }
 </script>
 
 <svelte:window ondragend={() => ((dragging = null), (over = null))} onkeydown={(e) => e.key === "Escape" && ((sheet = null), (settings = null))} />
@@ -181,7 +187,7 @@
     <p class="empty">Loading…</p>
   {:else}
     <div class="cols">
-      {#each board.columns as k, i (k.id)}
+      {#each board.columns as k (k.id)}
         {@const cards = cardsIn(k.id)}
         {@const p = agentProvider[k.agent]}
         <section class="tray" class:over={over === k.id} aria-label={k.name} ondragover={(e) => (e.preventDefault(), (over = k.id))} ondragleave={leave} ondrop={(e) => drop(e, k.id)}>
@@ -212,11 +218,11 @@
             {/if}
           </div>
           {#if sheet && sheet.column === k.id}
-            <div class="anchor" class:right={i > 0 && i >= board.columns.length - 2}>
+            <div class="anchor" use:fit>
               {#key sheet}<StrategySheet {board} {at} card={sheet.card} column={sheet.column} repos={repoList.map((r) => ({ root: r.root, name: r.name, color: r.color }))} {colorOf} onclose={closeSheet} />{/key}
             </div>
           {:else if settings?.column?.id === k.id}
-            <div class="anchor" class:right={i > 0 && i >= board.columns.length - 2}>
+            <div class="anchor" use:fit>
               {#key k.id}<StrategyColumn {board} {at} column={settings.column} onclose={closeSettings} onmoved={look} />{/key}
             </div>
           {/if}

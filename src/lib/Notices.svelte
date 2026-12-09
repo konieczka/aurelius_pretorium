@@ -2,15 +2,19 @@
   // Agents that asked something or finished out of sight (another workspace, minimized, a background tab): a note in
   // the corner that jumps to them. The backend cues it, for tabs no focused window has on screen (see `pty_status`);
   // every window hears it, and the one you're in shows it (else the one you were in last, for when you come back).
+  import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { agentProvider, shells } from "./agents.svelte";
   import { cleanTitle } from "./fleet";
   import { app, onScreen as visibleTabs } from "./state.svelte";
-  import { tabsIn, ws } from "./workspaces.svelte";
+  import { dock } from "./forumView.svelte";
+  import { folderOf, tabsIn, ws } from "./workspaces.svelte";
 
   type Cue = "ask" | "done";
-  type Notice = { key: number; tab: string; ws: string; cue: Cue; agent: string; label: string; left: number };
+  // `card`: a Strategy card's agent, which has no tab: the notice opens the card's terminal on its board
+  type ShellCard = { board: string; card: number; title: string; column: string; agent: string; dir: string };
+  type Notice = { key: number; tab: string; ws: string; cue: Cue; agent: string; label: string; left: number; card?: ShellCard };
 
   const LIFE = 3000; // ms on screen, counted only while you're in the window and not pointing at it
   const MAX = 4;
@@ -39,14 +43,22 @@
   /** On screen here: one of this window's panes, not minimized. */
   const onScreen = (id: string) => visibleTabs().some((t) => t.id === id);
 
-  listen<{ id: string; cue: Cue }>("agent-cue", ({ payload: { id, cue } }) => {
-    if (!mine() || onScreen(id)) return;
+  listen<{ id: string; cue: Cue }>("agent-cue", async ({ payload: { id, cue } }) => {
+    if (!mine() || onScreen(id) || (dock.shell?.id === id && document.hasFocus())) return;
     const home = ws.all.find((m) => tabsIn(m.id).some((t) => t.id === id));
     const t = home && tabsIn(home.id).find((t) => t.id === id);
-    if (!home || t?.kind !== "term") return; // no workspace has its tab: left to Fleet
     const s = shells.all[id];
-    const agent = s?.agent ?? t.agent ?? "";
-    const n: Notice = { key: ++keys, tab: id, ws: home.id, cue, agent, label: t.name || cleanTitle(s?.title ?? "", s?.cwd || t.cwd, agent), left: LIFE };
+    let n: Notice;
+    if (home && t?.kind === "term") {
+      const agent = s?.agent ?? t.agent ?? "";
+      n = { key: ++keys, tab: id, ws: home.id, cue, agent, label: t.name || cleanTitle(s?.title ?? "", s?.cwd || t.cwd, agent), left: LIFE };
+    } else {
+      // No workspace has its tab: a Strategy card's agent, or else left to Fleet
+      const card = await invoke<ShellCard | null>("strategy_card_of_shell", { shell: id }).catch(() => null);
+      const at = card && ws.all.find((m) => folderOf(m.id) === card.board);
+      if (!card || !at) return;
+      n = { key: ++keys, tab: id, ws: at.id, cue, agent: card.agent, label: card.title, left: LIFE, card };
+    }
     const i = notices.findIndex((x) => x.tab === id);
     if (i >= 0) notices.splice(i, 1);
     notices.push(n);
@@ -58,7 +70,9 @@
   import { Check, MessageCircleQuestion, X } from "@lucide/svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import { providerName } from "./usageStats";
-  import { boardName, boardOfTab, placeOfTab, showTab } from "./workspaces.svelte";
+  import { tick } from "svelte";
+  import { openDock, strategy, toggleStrategy } from "./forumView.svelte";
+  import { boardName, boardOfTab, nameOf, openHere, placeOfTab, showTab } from "./workspaces.svelte";
 
   let hovered = $state(false);
   const TICK = 250;
@@ -80,12 +94,19 @@
     const i = notices.findIndex((n) => n.key === key);
     if (i >= 0) notices.splice(i, 1);
   };
-  function go(n: Notice) {
+  async function go(n: Notice) {
     dismiss(n.key);
-    showTab(n.ws, n.tab);
+    if (!n.card) return showTab(n.ws, n.tab);
+    // Its workspace's board in Strategy, with the card's terminal beside it
+    if (ws.active !== n.ws) await openHere(n.ws);
+    await tick();
+    if (ws.active !== n.ws) return; // brought up in another window instead
+    if (!strategy.open) toggleStrategy();
+    openDock({ id: n.tab, agent: n.agent, cwd: n.card.dir, label: n.card.title, card: n.card.card, idle: !shells.all[n.tab] });
   }
   // Its workspace, and board when it has several (or just the board, when it's another one of this workspace)
   function where(n: Notice) {
+    if (n.card) return `${n.card.column}${n.ws !== ws.active ? ` · ${nameOf(n.ws)}` : ""}`;
     const board = boardOfTab(n.tab)?.board;
     if (n.ws !== ws.active) return placeOfTab(n.ws, n.tab, board);
     if (board && board !== ws.board[n.ws]) return boardName(board);

@@ -384,6 +384,18 @@ pub struct StartStage {
     pub queue: bool, // start once the agent there now is done
 }
 
+/// The card a shell's agent works on, for a notice that opens it.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellCard {
+    pub board: String,
+    pub card: i64,
+    pub title: String,
+    pub column: String,
+    pub agent: String,
+    pub dir: String,
+}
+
 /// A start waiting for the agent before it, on any board, and how that one's step stands.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -551,6 +563,20 @@ impl Forum {
         let lock = self.repo_lock(&repo);
         let _one_at_a_time = lock.lock().unwrap();
         self.start_locked(req, &repo, end_shell, now)
+    }
+
+    /// The card whose current step's agent is in `shell`, if any (an earlier step's shell is its no more).
+    pub fn strategy_card_of_shell(&self, shell: &str) -> Res<Option<ShellCard>> {
+        self.db(|c| {
+            c.query_row(
+                "SELECT k.board, k.id, k.title, s.column_name, s.agent, s.dir FROM strategy_stages s JOIN strategy_cards k ON k.id = s.card_id
+                 WHERE s.shell_id = ?1 AND s.id = (SELECT MAX(p.id) FROM strategy_stages p WHERE p.card_id = k.id AND p.state != 'queued')",
+                [shell],
+                |r| Ok(ShellCard { board: r.get(0)?, card: r.get(1)?, title: r.get(2)?, column: r.get(3)?, agent: r.get(4)?, dir: r.get(5)? }),
+            )
+            .optional()
+            .map_err(err)
+        })
     }
 
     /// Every board's starts waiting for their turn: each window looks, so whichever is open starts one when it's due.
@@ -976,6 +1002,11 @@ pub async fn strategy_delivery_check(app: AppHandle, board: String, card: i64) -
 }
 
 #[tauri::command]
+pub async fn strategy_card_of_shell(app: AppHandle, shell: String) -> Res<Option<ShellCard>> {
+    super::with(app, move |f| f.strategy_card_of_shell(&shell)).await
+}
+
+#[tauri::command]
 pub async fn strategy_queued(app: AppHandle) -> Res<Vec<Queued>> {
     super::with(app, move |f| f.strategy_queued()).await
 }
@@ -1129,6 +1160,8 @@ mod tests {
         let q = f.forum.strategy_start(&StartStage { queue: true, ..req(&f, Some(s.card.id), c[1].id, "shell-2") }, &|_| panic!("a queue ends nothing"), 6).unwrap();
         assert_eq!((q.stage.state.as_str(), q.prompt_path.is_none()), ("queued", true));
         assert_eq!(q.card.column_id, Some(c[1].id));
+        assert_eq!(f.forum.strategy_card_of_shell("shell-1").unwrap().map(|k| (k.card, k.column)), Some((s.card.id, "Design".to_string())));
+        assert_eq!(f.forum.strategy_card_of_shell("shell-2").unwrap(), None, "queued: not started in it yet");
         let listed = f.forum.strategy_queued().unwrap();
         assert_eq!(listed.iter().map(|x| (x.stage, x.before_state.as_deref(), x.before_shell.as_deref())).collect::<Vec<_>>(), [(q.stage.id, Some("started"), Some("shell-1"))]);
         let first = f.forum.strategy_start_queued(BOARD, q.stage.id, &|_| {}, 7).unwrap();

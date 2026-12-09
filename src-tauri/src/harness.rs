@@ -228,6 +228,7 @@ async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
             json(the_forum().strategy_start(&req, &|_| {}, forum::now_ms()))
         }
         "strategy_delivery_check" if in_fixtures(&s("board")) => json(the_forum().strategy_delivery_check(&s("board"), n("card"))),
+        "strategy_card_of_shell" => json(the_forum().strategy_card_of_shell(&s("shell"))),
         "strategy_queued" => json(the_forum().strategy_queued()),
         "strategy_start_queued" if in_fixtures(&s("board")) => json(the_forum().strategy_start_queued(&s("board"), n("stage"), &|_| {}, forum::now_ms())),
         "strategy_resume" if in_fixtures(&s("board")) => json(the_forum().strategy_resume(&s("board"), n("stage"), &|_| false, forum::now_ms())),
