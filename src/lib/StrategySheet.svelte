@@ -145,89 +145,6 @@
 </div>
 
 <style>
-  .choice {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 13px;
-  }
-  .choice label {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    cursor: pointer;
-  }
-  .choice input {
-    margin: 0;
-    accent-color: var(--primary);
-  }
-  .pop {
-    position: absolute;
-    z-index: 6;
-    top: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    width: 480px;
-    max-width: calc(100vw - 32px);
-    max-height: 100%;
-    padding: 18px;
-    overflow-y: auto;
-    border-radius: var(--r-float);
-    background: var(--float-solid);
-    box-shadow: var(--sh-float);
-    cursor: default;
-    animation: pop 0.34s var(--ease-out-quint);
-  }
-  @keyframes pop {
-    from {
-      opacity: 0;
-      transform: translateY(8px) scale(0.98);
-    }
-  }
-  .top {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: -4px;
-  }
-  h2 {
-    flex: 1;
-    margin: 0;
-    font-size: 18px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-  }
-  .seg {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px;
-    padding: 3px;
-    border-radius: 11px;
-    background: var(--well);
-  }
-  .seg button {
-    flex: 1 1 auto;
-    height: 28px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: 8px;
-    background: none;
-    color: var(--muted-foreground);
-    font: inherit;
-    font-size: 12.5px;
-    cursor: pointer;
-    transition: color var(--dur-quick) var(--ease-out-quint);
-  }
-  .seg button:hover {
-    color: var(--foreground);
-  }
-  .seg button.on {
-    background: var(--chip);
-    box-shadow: var(--sh-chip);
-    color: var(--foreground);
-    font-weight: 500;
-  }
   .well {
     display: flex;
     flex-direction: column;
@@ -302,42 +219,6 @@
     font-family: var(--font-mono);
     font-size: 11px;
   }
-  .field-row {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
-  .lab {
-    font-size: 12.5px;
-    font-weight: 500;
-  }
-  .mut {
-    color: var(--muted-foreground);
-    font-size: 12px;
-    font-weight: 400;
-  }
-  .field {
-    box-sizing: border-box;
-    width: 100%;
-    padding: 9px 12px;
-    border: 0;
-    border-radius: 10px;
-    background: var(--chip);
-    box-shadow: inset 0 0 0 1px var(--border-strong);
-    color: var(--foreground);
-    font: inherit;
-    font-size: 13px;
-    line-height: 1.5;
-  }
-  textarea.field {
-    resize: vertical;
-  }
-  .field:focus {
-    outline: 0;
-    box-shadow:
-      inset 0 0 0 1.5px var(--gold),
-      0 0 0 4px var(--gold-soft);
-  }
   .picks {
     display: flex;
     flex-wrap: wrap;
@@ -391,17 +272,5 @@
     background: var(--gold-soft);
     -webkit-box-decoration-break: clone;
     box-decoration-break: clone;
-  }
-  .acts {
-    position: sticky;
-    bottom: -18px;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin: -4px -18px -18px;
-    padding: 12px 18px 18px;
-    background: var(--float-solid);
-    box-shadow: 0 -10px 12px -2px var(--float-solid);
   }
 </style>

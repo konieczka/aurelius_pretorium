@@ -2,16 +2,17 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { untrack } from "svelte";
-  import { Check, Plus, X } from "@lucide/svelte";
+  import { Check, Plus, Settings2, X } from "@lucide/svelte";
   import { agentProvider, refreshDiff, shells } from "./agents.svelte";
   import { conflictsWithMain } from "./forumGit";
   import { closeForum, strategy } from "./forumView.svelte";
   import ProviderIcon from "./ProviderIcon.svelte";
   import { navRepos, repos } from "./repos.svelte";
   import { app } from "./state.svelte";
-  import { cardState, currentStage, shelf, tally, titleOf, type Board, type Card } from "./strategy";
+  import { cardState, currentStage, shelf, tally, titleOf, type Board, type Card, type Column } from "./strategy";
   import { agentName, fail } from "./strategyActions";
   import StrategyCard from "./StrategyCard.svelte";
+  import StrategyColumn from "./StrategyColumn.svelte";
   import StrategySheet from "./StrategySheet.svelte";
 
   // Strategy: the workspace's worktrees moving through columns, each column an agent with a prompt. It stands in for the
@@ -49,6 +50,7 @@
     untrack(() => {
       board = null;
       sheet = null;
+      settings = null;
       look();
     });
   });
@@ -103,6 +105,9 @@
   // ---- moving cards: a drop or a button opens the sheet on the column it's going to ----
   type Shelved = (typeof shelved)[number];
   let sheet = $state<{ card: Card | null; column: number } | null>(null);
+  let settings = $state<{ column: Column | null } | null>(null); // a column's settings, or a new one's (null)
+  $effect(() => void (sheet && untrack(() => (settings = null))));
+  $effect(() => void (settings && untrack(() => (sheet = null))));
   let dragging: { card: Card } | { shelf: Shelved } | null = null;
   let over = $state<number | null>(null);
 
@@ -133,9 +138,10 @@
   }
   const leave = (e: DragEvent) => !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null) && (over = null);
   const closeSheet = () => ((sheet = null), look());
+  const closeSettings = () => ((settings = null), look());
 </script>
 
-<svelte:window ondragend={() => ((dragging = null), (over = null))} onkeydown={(e) => e.key === "Escape" && sheet && (sheet = null)} />
+<svelte:window ondragend={() => ((dragging = null), (over = null))} onkeydown={(e) => e.key === "Escape" && ((sheet = null), (settings = null))} />
 
 <div class="strategy">
   <header>
@@ -168,6 +174,7 @@
               <span class="name">{k.name}{#if cards.length}<span class="n">{cards.length}</span>{/if}</span>
               <span class="agent">{k.agent ? agentName(k.agent) : "No agent"}</span>
             </span>
+            <button type="button" class="icon-btn gear" class:on={settings?.column?.id === k.id} aria-label="{k.name} settings" title="Settings" onclick={() => (settings = { column: k })}><Settings2 size={15} strokeWidth={1.5} /></button>
           </div>
           <div class="list">
             {#if over === k.id}
@@ -191,9 +198,19 @@
             <div class="anchor" class:right={i > 0 && i >= board.columns.length - 2}>
               {#key sheet}<StrategySheet {board} {at} card={sheet.card} column={sheet.column} repos={repoList.map((r) => ({ root: r.root, name: r.name, color: r.color }))} {colorOf} onclose={closeSheet} />{/key}
             </div>
+          {:else if settings?.column?.id === k.id}
+            <div class="anchor" class:right={i > 0 && i >= board.columns.length - 2}>
+              {#key k.id}<StrategyColumn {board} {at} column={settings.column} onclose={closeSettings} onmoved={look} />{/key}
+            </div>
           {/if}
         </section>
       {/each}
+      <div class="add">
+        <button type="button" class="icon-btn" class:on={settings && !settings.column} aria-label="Add a column" title="Add a column" onclick={() => (settings = { column: null })}><Plus size={16} strokeWidth={1.5} /></button>
+        {#if settings && !settings.column}
+          <div class="anchor right"><StrategyColumn {board} {at} column={null} onclose={closeSettings} onmoved={look} /></div>
+        {/if}
+      </div>
     </div>
     {#if shelved.length}
       <div class="shelf">
@@ -204,7 +221,7 @@
       </div>
     {/if}
   {/if}
-  {#if sheet}<button class="scrim" type="button" tabindex="-1" aria-label="Cancel" onclick={() => (sheet = null)}></button>{/if}
+  {#if sheet || settings}<button class="scrim" type="button" tabindex="-1" aria-label="Cancel" onclick={() => ((sheet = null), (settings = null))}></button>{/if}
 </div>
 
 <style>
@@ -306,6 +323,20 @@
     gap: 10px;
     flex: none;
     padding: 12px 14px 10px 12px;
+  }
+  .gear {
+    opacity: 0;
+    transition: opacity var(--dur-quick) var(--ease-out-quint);
+  }
+  .tray:hover .gear,
+  .gear:focus-visible,
+  .gear.on {
+    opacity: 1;
+  }
+  .add {
+    position: relative;
+    flex: none;
+    padding-top: 12px;
   }
   .tray-name {
     display: flex;
@@ -452,7 +483,138 @@
     }
   }
 
-  /* Shared by the board's cards and sheet */
+  /* Shared by the board's cards, the sheet and the column settings */
+  .strategy :global(.choice) {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+  }
+  .strategy :global(.choice label) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+  }
+  .strategy :global(.choice input) {
+    margin: 0;
+    accent-color: var(--primary);
+  }
+  .strategy :global(.pop) {
+    position: absolute;
+    z-index: 6;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: 480px;
+    max-width: calc(100vw - 32px);
+    max-height: 100%;
+    padding: 18px;
+    overflow-y: auto;
+    border-radius: var(--r-float);
+    background: var(--float-solid);
+    box-shadow: var(--sh-float);
+    cursor: default;
+    animation: strategy-pop 0.34s var(--ease-out-quint);
+  }
+  @keyframes -global-strategy-pop {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.98);
+    }
+  }
+  .strategy :global(.top) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: -4px;
+  }
+  .strategy :global(.pop h2) {
+    flex: 1;
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  .strategy :global(.seg) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 11px;
+    background: var(--well);
+  }
+  .strategy :global(.seg button) {
+    flex: 1 1 auto;
+    height: 28px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: color var(--dur-quick) var(--ease-out-quint);
+  }
+  .strategy :global(.seg button:hover) {
+    color: var(--foreground);
+  }
+  .strategy :global(.seg button.on) {
+    background: var(--chip);
+    box-shadow: var(--sh-chip);
+    color: var(--foreground);
+    font-weight: 500;
+  }
+  .strategy :global(.field-row) {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .strategy :global(.lab) {
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .strategy :global(.mut) {
+    color: var(--muted-foreground);
+    font-size: 12px;
+    font-weight: 400;
+  }
+  .strategy :global(.field) {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 9px 12px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--chip);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .strategy :global(textarea.field) {
+    resize: vertical;
+  }
+  .strategy :global(.field:focus) {
+    outline: 0;
+    box-shadow:
+      inset 0 0 0 1.5px var(--gold),
+      0 0 0 4px var(--gold-soft);
+  }
+  .strategy :global(.acts) {
+    position: sticky;
+    bottom: -18px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: -4px -18px -18px;
+    padding: 12px 18px 18px;
+    background: var(--float-solid);
+    box-shadow: 0 -10px 12px -2px var(--float-solid);
+  }
   .strategy :global(.sq) {
     flex: none;
     width: 8px;
