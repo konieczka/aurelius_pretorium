@@ -139,12 +139,13 @@ impl Forum {
         Ok(sha)
     }
 
-    /// Remove a merged branch and its worktree. Its runs end with it, and their prompt files go.
-    pub fn cleanup_review(&self, repo: &str, target: &str, branch: &str, now: i64) -> Res<()> {
+    /// Remove a merged branch and its worktree. Its runs end with it, and their prompt files go. Returns where its ignored
+    /// files were kept, if it had any.
+    pub fn cleanup_review(&self, repo: &str, target: &str, branch: &str, now: i64) -> Res<Option<String>> {
         let lock = self.repo_lock(repo);
         let _one_at_a_time = lock.lock().unwrap();
-        let merged_here = local::branch_was_merged(Path::new(repo), branch);
-        gitops::cleanup(repo, target, branch, merged_here)?;
+        let merged_as = local::branch_was_merged(Path::new(repo), branch);
+        let kept = gitops::cleanup(repo, target, branch, merged_as.as_deref())?;
         let shells: Vec<String> = self.db(|c| store::run_list(c, repo))?.into_iter().filter(|r| r.branch == branch).map(|r| r.shell_id).collect();
         {
             let mut tracks = self.tracks.lock().unwrap();
@@ -154,7 +155,8 @@ impl Forum {
             }
         }
         self.db(|c| store::run_end_on_branch(c, repo, branch, "cleaned_up", now))?;
-        local::clear_work(Path::new(repo), branch, now)
+        local::clear_work(Path::new(repo), branch, now)?;
+        Ok(kept)
     }
 
     /// Advance every live run with how its shell is now; returns what happened, for `record`. Whichever window's poll this
@@ -407,7 +409,7 @@ pub async fn review_merge(app: AppHandle, req: MergeReview) -> Res<String> {
 }
 
 #[tauri::command]
-pub async fn review_cleanup(app: AppHandle, repo: String, target: String, branch: String) -> Res<()> {
+pub async fn review_cleanup(app: AppHandle, repo: String, target: String, branch: String) -> Res<Option<String>> {
     change(app, move |f| f.cleanup_review(&repo, &target, &branch, now_ms())).await
 }
 

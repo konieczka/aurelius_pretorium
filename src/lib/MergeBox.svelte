@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { ask } from "@tauri-apps/plugin-dialog";
+  import { ask, message } from "@tauri-apps/plugin-dialog";
   import { GitMerge, Trash2, TriangleAlert, Wand2 } from "@lucide/svelte";
   import { checkRows, mergeBlock, resolvePrompt, type Check, type Mergeable, type RepoSettings, type Run, type Task } from "./forum";
   import { fail, tellAgent } from "./forumActions";
@@ -72,7 +72,8 @@
     busy = true;
     try {
       await Promise.all(shells.map((id) => (disposeTerm(id, false), invoke("pty_kill", { id }).catch(() => {}))));
-      await invoke("review_cleanup", { repo: at, target: main, branch });
+      const kept = await invoke<string | null>("review_cleanup", { repo: at, target: main, branch });
+      if (kept) await message(`Its ignored files (.env and the like) are kept in ${kept}.`);
       onchange();
       closeReview();
     } catch (e) {

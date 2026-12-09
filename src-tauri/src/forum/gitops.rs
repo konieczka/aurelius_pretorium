@@ -189,22 +189,108 @@ pub fn merge(m: &Merge) -> Res<String> {
     sha_of(m.repo, m.target)
 }
 
-/// Remove a branch and its worktree, now its work is in `target`, or `merged_here` says it was squashed in. Refused, with
-/// nothing removed, if the work isn't in, or the worktree has anything uncommitted, or it's the repo's main checkout.
-pub fn cleanup(repo: &str, target: &str, branch: &str, merged_here: bool) -> Res<()> {
+/// Whether every change `tip` makes is in `into`: `tip` is in its history, or merging it there would change nothing (it
+/// was squashed in). A conflict means it isn't. Needs git 2.38 for the second.
+pub fn is_in(repo: &str, into: &str, tip: &str) -> Res<bool> {
+    if git_output(repo, &strs(&["merge-base", "--is-ancestor", tip, into]))?.status.success() {
+        return Ok(true);
+    }
+    let tree = git_sync(repo, &strs(&["rev-parse", &format!("{into}^{{tree}}")]))?;
+    Ok(merge_tree(repo, into, tip)?.is_ok_and(|t| t == tree.trim()))
+}
+
+/// Remove a branch and its worktree, now its work is in `target`, or in `merged_as`: the commit it was squashed into, as
+/// recorded when it merged (only if that's in `target`). Refused, with nothing removed, if any of its work isn't in, or
+/// the worktree has anything uncommitted, or it's the repo's main checkout. Ignored files that would go with the worktree
+/// are kept first (see `keep_local`): returns where, if there were any.
+pub fn cleanup(repo: &str, target: &str, branch: &str, merged_as: Option<&str>) -> Res<Option<String>> {
+    // A worktree whose folder is gone (a cleanup cut off halfway) still holds its branch until pruned
+    git_sync(repo, &strs(&["worktree", "prune"]))?;
     let tip = sha_of(repo, branch)?;
-    let is_in = git_output(repo, &strs(&["merge-base", "--is-ancestor", &tip, &sha_of(repo, target)?]))?.status.success();
-    if !is_in && !merged_here {
+    let into = sha_of(repo, target)?;
+    let squashed = |m: &str| -> Res<bool> { Ok(git_output(repo, &strs(&["merge-base", "--is-ancestor", m, &into]))?.status.success() && is_in(repo, m, &tip)?) };
+    if !is_in(repo, &into, &tip)? && !merged_as.map(squashed).transpose()?.unwrap_or(false) {
         return Err(format!("{branch} has work {target} doesn't have, so it's staying"));
     }
+    let mut kept = None;
     if let Some(wt) = worktree_of(repo, branch)? {
         if wt == repo {
             return Err(format!("{branch} is checked out in the main checkout. Switch it to another branch first."));
         }
+        kept = keep_local(repo, &wt, branch)?;
         git_sync(repo, &strs(&["worktree", "remove", &wt]))?;
     }
-    git_sync(repo, &strs(&["branch", "-D", branch]))?;
+    // Only the commit checked above: if the branch moved meanwhile it stays
+    git_sync(repo, &strs(&["update-ref", "-d", &format!("refs/heads/{branch}"), &tip]))?;
+    let _ = git_sync(repo, &strs(&["config", "--remove-section", &format!("branch.{branch}")]));
+    Ok(kept)
+}
+
+/// Folders a project makes again by itself (installs, builds, caches): not kept when a worktree goes.
+const REBUILT: &[&str] = &[
+    "node_modules", "target", "dist", "build", "out", ".svelte-kit", ".next", ".nuxt", ".turbo", ".cache", ".parcel-cache", ".venv",
+    "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle", "Pods", "DerivedData", "coverage", ".pretorium",
+];
+
+/// Copy the files git ignores in worktree `wt` (`.env`, a local database) that the main checkout doesn't have, or has
+/// differently, into a new folder `.pretorium/kept/<branch>` there: `git worktree remove` deletes them without a word.
+/// Main's own files are never touched. Returns the folder, or None when there was nothing to keep.
+pub fn keep_local(repo: &str, wt: &str, branch: &str) -> Res<Option<String>> {
+    let out = git_output(wt, &strs(&["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]))?;
+    if !out.status.success() {
+        return Err(format!("Couldn't list {wt}'s ignored files: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let (wt, main) = (Path::new(wt), Path::new(repo));
+    let mut files = Vec::new();
+    for entry in String::from_utf8_lossy(&out.stdout).split('\0').filter(|e| !e.is_empty()) {
+        collect_kept(wt, Path::new(entry.trim_end_matches('/')), &mut files).map_err(crate::err)?;
+    }
+    files.retain(|rel| !same_file(&wt.join(rel), &main.join(rel)));
+    if files.is_empty() {
+        return Ok(None);
+    }
+    super::local::exclude(main)?;
+    let kept = main.join(super::local::DIR).join("kept");
+    let name: String = branch.chars().map(|c| if c.is_alphanumeric() || "_.-".contains(c) { c } else { '-' }).collect();
+    let dest = (1..).map(|n| kept.join(if n == 1 { name.clone() } else { format!("{name}-{n}") })).find(|d| !d.exists()).unwrap();
+    for rel in &files {
+        let (from, to) = (wt.join(rel), dest.join(rel));
+        std::fs::create_dir_all(to.parent().unwrap_or(&dest)).map_err(crate::err)?;
+        match std::fs::read_link(&from) {
+            Ok(link) => std::os::unix::fs::symlink(link, &to),
+            Err(_) => std::fs::copy(&from, &to).map(|_| ()),
+        }
+        .map_err(|e| format!("Couldn't keep {}: {e}", rel.display()))?;
+    }
+    Ok(Some(dest.to_string_lossy().into_owned()))
+}
+
+/// The files at `rel` in `wt` worth keeping: `rel` itself, or what's in it when it's a folder, but not rebuilt folders.
+fn collect_kept(wt: &Path, rel: &Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
+    let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let meta = std::fs::symlink_metadata(wt.join(rel))?;
+    if meta.is_dir() {
+        if REBUILT.contains(&name.as_str()) || wt.join(rel).join(".git").exists() {
+            return Ok(());
+        }
+        for e in std::fs::read_dir(wt.join(rel))? {
+            collect_kept(wt, &rel.join(e?.file_name()), out)?;
+        }
+    } else if name != ".DS_Store" && !name.ends_with(".log") {
+        out.push(rel.to_path_buf());
+    }
     Ok(())
+}
+
+/// Whether `b` is there with exactly `a`'s bytes (or the same link).
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::read_link(a), std::fs::read_link(b)) {
+        (Ok(x), Ok(y)) => return x == y,
+        (Ok(_), _) | (_, Ok(_)) => return false,
+        _ => {}
+    }
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+    mb.is_file() && ma.len() == mb.len() && std::fs::read(a).ok() == std::fs::read(b).ok()
 }
 
 /// Make sure `branch` is checked out in a worktree, and say where: wherever it already is, else a new one at `path`, on
@@ -518,22 +604,50 @@ mod tests {
         let r = Repo::new();
         let tip = work(&r, "b", "new.txt", "new\n", true);
         merge(&merging(&r, "b", &tip)).unwrap();
-        cleanup(&r.main, "main", "b", false).unwrap();
+        assert_eq!(cleanup(&r.main, "main", "b", None).unwrap(), None, "nothing ignored to keep");
         assert!(!Path::new(&r.path("wt-b")).exists());
         assert!(!branch_exists(&r.main, "b"));
         assert!(!r.run(&["worktree", "list"]).contains("wt-b"));
     }
 
     #[test]
-    fn work_that_isnt_in_stays_and_squashed_work_goes_only_on_our_word() {
+    fn work_that_isnt_in_stays_and_squashed_work_goes() {
         let r = Repo::new();
         let tip = work(&r, "b", "new.txt", "new\n", true);
-        assert!(cleanup(&r.main, "main", "b", false).unwrap_err().contains("staying"));
+        assert!(cleanup(&r.main, "main", "b", None).unwrap_err().contains("staying"));
         assert!(branch_exists(&r.main, "b"));
         merge(&Merge { squash: true, ..merging(&r, "b", &tip) }).unwrap();
-        assert!(cleanup(&r.main, "main", "b", false).is_err(), "git can't tell it was squashed in");
-        cleanup(&r.main, "main", "b", true).unwrap();
+        cleanup(&r.main, "main", "b", None).unwrap();
         assert!(!branch_exists(&r.main, "b"));
+    }
+
+    #[test]
+    fn squashed_work_goes_after_main_changes_the_same_lines_but_a_later_commit_stays() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "a.txt", "theirs\n", true);
+        let squash = merge(&Merge { squash: true, ..merging(&r, "b", &tip) }).unwrap();
+        on_main(&r, "a.txt", "main moved on\n");
+        assert!(cleanup(&r.main, "main", "b", None).is_err(), "main alone can't show it any more");
+        // A commit on the branch after the squash: its work is nowhere else
+        let wt = r.path("wt-b");
+        std::fs::write(Path::new(&wt).join("later.txt"), "later\n").unwrap();
+        run_in(&wt, &["add", "later.txt"]);
+        run_in(&wt, &["commit", "-q", "-m", "after the squash"]);
+        assert!(cleanup(&r.main, "main", "b", Some(&squash)).unwrap_err().contains("staying"));
+        assert!(Path::new(&wt).join("later.txt").exists());
+        run_in(&wt, &["reset", "-q", "--hard", "HEAD~1"]);
+        cleanup(&r.main, "main", "b", Some(&squash)).unwrap();
+        assert!(!branch_exists(&r.main, "b"));
+    }
+
+    #[test]
+    fn a_merged_commit_that_isnt_in_the_target_counts_for_nothing() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        r.run(&["branch", "elsewhere"]);
+        let m = Merge { target: "elsewhere", squash: true, ..merging(&r, "b", &tip) };
+        let squash = merge(&m).unwrap();
+        assert!(cleanup(&r.main, "main", "b", Some(&squash)).is_err());
     }
 
     #[test]
@@ -543,7 +657,7 @@ mod tests {
         merge(&merging(&r, "b", &tip)).unwrap();
         let note = Path::new(&r.path("wt-b")).join("note.txt");
         std::fs::write(&note, "keep\n").unwrap();
-        assert!(cleanup(&r.main, "main", "b", false).is_err());
+        assert!(cleanup(&r.main, "main", "b", None).is_err());
         assert!(note.exists());
         assert!(branch_exists(&r.main, "b"), "nothing half done");
     }
@@ -554,8 +668,54 @@ mod tests {
         let main_tip = r.run(&["rev-parse", "HEAD"]);
         r.run(&["switch", "-q", "-c", "here"]);
         r.run(&["branch", "base", &main_tip]);
-        assert!(cleanup(&r.main, "base", "here", false).unwrap_err().contains("main checkout"));
+        assert!(cleanup(&r.main, "base", "here", None).unwrap_err().contains("main checkout"));
         assert!(Path::new(&r.main).join("a.txt").exists());
+    }
+
+    #[test]
+    fn a_cleanup_cut_off_after_the_folder_went_can_be_finished() {
+        let r = Repo::new();
+        let tip = work(&r, "b", "new.txt", "new\n", true);
+        merge(&merging(&r, "b", &tip)).unwrap();
+        std::fs::remove_dir_all(r.path("wt-b")).unwrap();
+        cleanup(&r.main, "main", "b", None).unwrap();
+        assert!(!branch_exists(&r.main, "b"));
+    }
+
+    #[test]
+    fn ignored_files_are_kept_and_mains_own_are_left_alone() {
+        let r = Repo::new();
+        std::fs::write(Path::new(&r.main).join(".gitignore"), ".env\nsame.txt\ndata/\nnode_modules/\n*.log\n").unwrap();
+        r.run(&["add", ".gitignore"]);
+        r.run(&["commit", "-q", "-m", "ignore"]);
+        std::fs::write(Path::new(&r.main).join(".env"), "MAIN=1\n").unwrap();
+        std::fs::write(Path::new(&r.main).join("same.txt"), "same\n").unwrap();
+        let keep = |content: &str, work_text: &str| {
+            let tip = work(&r, "b", "new.txt", work_text, true);
+            let wt = Path::new(&r.path("wt-b")).to_path_buf();
+            std::fs::write(wt.join(".env"), content).unwrap();
+            std::fs::write(wt.join("same.txt"), "same\n").unwrap();
+            std::fs::create_dir_all(wt.join("data/deep")).unwrap();
+            std::fs::write(wt.join("data/deep/local.db"), "rows").unwrap();
+            std::fs::create_dir_all(wt.join("node_modules/x")).unwrap();
+            std::fs::write(wt.join("node_modules/x/i.js"), "x").unwrap();
+            std::fs::write(wt.join("debug.log"), "noise").unwrap();
+            merge(&merging(&r, "b", &tip)).unwrap();
+            cleanup(&r.main, "main", "b", None).unwrap().unwrap()
+        };
+        let first = keep("SECRET=1\n", "one\n");
+        assert!(first.ends_with(".pretorium/kept/b"));
+        let at = Path::new(&first);
+        assert_eq!(std::fs::read_to_string(at.join(".env")).unwrap(), "SECRET=1\n");
+        assert_eq!(std::fs::read_to_string(at.join("data/deep/local.db")).unwrap(), "rows");
+        assert!(!at.join("same.txt").exists(), "main has it already");
+        assert!(!at.join("node_modules").exists() && !at.join("debug.log").exists());
+        assert_eq!(std::fs::read_to_string(Path::new(&r.main).join(".env")).unwrap(), "MAIN=1\n");
+        assert!(crate::forum::local::excluded(Path::new(&r.main)));
+        // The same branch name again: a folder of its own
+        let second = keep("SECRET=2\n", "two\n");
+        assert!(second.ends_with(".pretorium/kept/b-2"));
+        assert_eq!(std::fs::read_to_string(at.join(".env")).unwrap(), "SECRET=1\n");
     }
 
     #[test]

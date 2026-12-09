@@ -600,10 +600,11 @@ pub fn mark_merged(repo: &Path, branch: &str, sha: &str, now: i64) -> Res<()> {
     Ok(())
 }
 
-/// Whether `branch`'s work was merged here. Squashing leaves git no way to tell.
-pub fn branch_was_merged(repo: &Path, branch: &str) -> bool {
-    list(repo, Kind::Issue).iter().any(|i| i.branch.as_deref() == Some(branch) && i.merged_sha.is_some())
-        || list(repo, Kind::Pull).iter().any(|p| p.head_ref_name.as_deref() == Some(branch) && p.merged_sha.is_some())
+/// The commit `branch`'s work was last merged as here, if it was: after a squash, git can only tell from that commit.
+pub fn branch_was_merged(repo: &Path, branch: &str) -> Option<String> {
+    let issues = list(repo, Kind::Issue).into_iter().filter(|i| i.branch.as_deref() == Some(branch)).filter_map(|i| i.merged_sha.map(|s| (i.updated_at, s)));
+    let pulls = list(repo, Kind::Pull).into_iter().filter(|p| p.head_ref_name.as_deref() == Some(branch)).filter_map(|p| p.merged_sha.map(|s| (p.updated_at, s)));
+    issues.chain(pulls).max().map(|(_, sha)| sha)
 }
 
 /// The branch and worktree are gone: issues keep their record, and their merged commit.
@@ -948,7 +949,7 @@ mod tests {
         mark_merged(&r, "agent/T-1-fix-it", "sha1", 9).unwrap();
         assert_eq!(get(&r, Kind::Pull, pr.number).unwrap().state, "merged");
         assert_eq!(task_get(&r, 1).unwrap().state, "done");
-        assert!(branch_was_merged(&r, "agent/T-1-fix-it"));
+        assert!(branch_was_merged(&r, "agent/T-1-fix-it").is_some());
         clear_work(&r, "agent/T-1-fix-it", 10).unwrap();
         assert_eq!(task_get(&r, 1).unwrap().branch, None);
         std::fs::remove_dir_all(&r).unwrap();
