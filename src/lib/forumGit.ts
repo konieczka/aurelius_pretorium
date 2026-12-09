@@ -25,7 +25,7 @@ async function sizeOf(at: string, mainTip: string, tip: string) {
 }
 
 /** Whether a review conflicts with main: the same answer for as long as their tips stand. */
-async function conflictsWithMain(at: string, main: string, mainTip: string, tip: string) {
+export async function conflictsWithMain(at: string, main: string, mainTip: string, tip: string) {
   const key = `${at}\0${mainTip}\0${tip}`;
   const known = conflicts.get(key);
   if (known !== undefined) return known;

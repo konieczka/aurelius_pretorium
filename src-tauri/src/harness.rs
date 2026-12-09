@@ -204,6 +204,34 @@ async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
             }
             json(the_forum().db(|c| store::settings_set(c, &s("repo"), &settings)))
         }
+        // Strategy, on boards and repos in the fixtures. There are no terminals: there's no shell to end, and none has an agent.
+        "strategy_get" if in_fixtures(&s("board")) => json(the_forum().strategy_board(&s("board"), forum::now_ms())),
+        "strategy_place" => {
+            let req: forum::strategy::Place = arg(&a, "req")?;
+            if !in_fixtures(&req.board) || !in_fixtures(&req.repo) {
+                return Err("The e2e harness only places the fixtures' worktrees".into());
+            }
+            json(the_forum().strategy_place(&req, forum::now_ms()))
+        }
+        "strategy_create" if in_fixtures(&s("board")) => {
+            let new: forum::strategy::NewWorktree = arg(&a, "new")?;
+            if !in_fixtures(&new.repo) {
+                return Err("The e2e harness only makes worktrees in the fixtures".into());
+            }
+            json(the_forum().strategy_create(&s("board"), &new, a["column"].as_i64(), forum::now_ms()))
+        }
+        "strategy_start" => {
+            let req: forum::strategy::StartStage = arg(&a, "req")?;
+            if !in_fixtures(&req.board) || req.new.as_ref().is_some_and(|n| !in_fixtures(&n.repo)) {
+                return Err("The e2e harness only starts on the fixtures' boards".into());
+            }
+            json(the_forum().strategy_start(&req, &|_| {}, forum::now_ms()))
+        }
+        "strategy_start_queued" if in_fixtures(&s("board")) => json(the_forum().strategy_start_queued(&s("board"), n("stage"), &|_| {}, forum::now_ms())),
+        "strategy_resume" if in_fixtures(&s("board")) => json(the_forum().strategy_resume(&s("board"), n("stage"), &|_| false, forum::now_ms())),
+        "strategy_column_save" if in_fixtures(&s("board")) => json(the_forum().strategy_column_save(&s("board"), &arg(&a, "column")?)),
+        "strategy_column_move" if in_fixtures(&s("board")) => json(the_forum().strategy_column_move(&s("board"), n("id"), n("delta"))),
+        "strategy_column_remove" if in_fixtures(&s("board")) => json(the_forum().strategy_column_remove(&s("board"), n("id"))),
         _ => Err(format!("The e2e harness doesn't serve {cmd}")),
     }
 }

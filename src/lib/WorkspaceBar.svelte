@@ -1,6 +1,6 @@
 <script lang="ts">
   import MinDock from "./MinDock.svelte";
-  import { GitPullRequest, Bell, BellOff, Brain, Flame, Gauge, Monitor, Moon, Plug, Sun, PanelLeft, PanelLeftClose, Plus, ChevronDown, Settings, SlidersHorizontal, X } from "@lucide/svelte";
+  import { GitPullRequest, SquareKanban, Bell, BellOff, Brain, Flame, Gauge, Monitor, Moon, Plug, Sun, PanelLeft, PanelLeftClose, Plus, ChevronDown, Settings, SlidersHorizontal, X } from "@lucide/svelte";
   import { PALETTES, setMode, theme, type Mode, type Palette } from "./theme.svelte";
   import { paletteName } from "./palette";
   import { settings, toggleSettings } from "./settingsView.svelte";
@@ -10,7 +10,7 @@
   import { skills, toggleSkills } from "./skillsView.svelte";
   import { mcp, toggleMcp } from "./mcpView.svelte";
   import { agents, toggleAgents } from "./agentsView.svelte";
-  import { forum, toggleForum } from "./forumView.svelte";
+  import { forum, strategy, toggleForum, toggleStrategy } from "./forumView.svelte";
   import { activity, shells } from "./agents.svelte";
   import { app, toggleSidebar } from "./state.svelte";
   import LayoutPicker from "./LayoutPicker.svelte";
@@ -341,6 +341,9 @@
   </button>
   <button class="icon-btn view" class:on={forum.open} onclick={toggleForum} title="Forum: this project's tasks and reviews" aria-label="Forum" aria-pressed={forum.open}>
     <GitPullRequest size={14} strokeWidth={1.5} />
+  </button>
+  <button class="icon-btn view" class:on={strategy.open} onclick={toggleStrategy} title="Strategy (⇧⌘Y): worktrees moving through your agents" aria-label="Strategy" aria-pressed={strategy.open}>
+    <SquareKanban size={14} strokeWidth={1.5} />
   </button>
   <span class="sep"></span>
   <button

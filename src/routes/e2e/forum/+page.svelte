@@ -24,7 +24,7 @@
 
     const shells = ((window as unknown as { __e2eShells: unknown }).__e2eShells = {}) as Record<string, unknown>;
     const calls: { cmd: string; args: unknown }[] = ((window as unknown as { __e2eCalls: unknown[] }).__e2eCalls = []) as never;
-    const served = /^(git|find_repos|read_file|task_[a-z_]+|run_[a-z]+|comment_[a-z_]+|check_[a-z]+|commit_remaining|review_[a-z]+|repo_settings_[a-z]+|pull_list)$/;
+    const served = /^(git|find_repos|read_file|task_[a-z_]+|run_[a-z]+|comment_[a-z_]+|check_[a-z]+|commit_remaining|review_[a-z]+|repo_settings_[a-z]+|pull_list|strategy_[a-z_]+)$/;
     const { mockIPC, mockWindows } = await import("@tauri-apps/api/mocks");
     mockWindows("main");
     mockIPC(async (cmd, args) => {

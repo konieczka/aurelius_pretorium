@@ -9,6 +9,11 @@ import type { ForumSource, ForumTab, Run } from "./forum";
 // saved. The project it shows is always the current workspace's. `review` is the branch whose review page is open, if any.
 // `source` is GitHub or Local (GitHub when the project has a GitHub remote); `item` is the GitHub issue or PR whose page is open.
 export const forum = $state({ open: false, tab: "pulls" as ForumTab, source: "github" as ForumSource, item: 0, review: "" });
+// Strategy (Strategy.svelte) stands in for the panes the same way, taking turns with the Forum. `seen`: the shells of its
+// Done cards, which count as looked at while it's in sight (their agents can then go to sleep).
+export const strategy = $state({ open: false, seen: [] as string[] });
+/** Whether a page stands in for the panes: the Forum or Strategy. */
+export const pageOpen = () => forum.open || strategy.open;
 
 // The side terminal, beside the panes or the Forum: the shell it shows, if it's open (one with no tab: a Forum run's, or a
 // detached one picked in Fleet), and its width, remembered (under the name it had in the War Table, since removed).
@@ -33,12 +38,21 @@ export function setDockWidth(w: number) {
 
 export function toggleForum() {
   forum.open = !forum.open;
+  strategy.open = false;
   closeDock();
   if (forum.open) (closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeMcp());
 }
-export function closeForum() {
-  if (forum.open) closeDock(); // the side terminal closes with the page; beside the panes it stays
+export function toggleStrategy() {
+  strategy.open = !strategy.open;
   forum.open = false;
+  closeDock();
+  if (strategy.open) (closeUsage(), closeSkills(), closeAgents(), closeSettings(), closeMcp());
+}
+/** Close the page standing in for the panes, the Forum or Strategy. */
+export function closeForum() {
+  if (pageOpen()) closeDock(); // the side terminal closes with the page; beside the panes it stays
+  forum.open = false;
+  strategy.open = false;
 }
 export const openReview = (branch: string) => (forum.review = branch);
 

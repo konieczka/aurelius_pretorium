@@ -34,8 +34,9 @@
   import GalleyIcon from "$lib/GalleyIcon.svelte";
   import Drawer from "$lib/Drawer.svelte";
   import { DRAWER_W, DRAWER_WIDE_W, drawer, drawerOpen, inDrawer, closeDrawerView } from "$lib/drawerView.svelte";
-  import { closeDock, closeForum, dock, forum } from "$lib/forumView.svelte";
+  import { closeDock, closeForum, dock, forum, pageOpen, strategy, toggleStrategy } from "$lib/forumView.svelte";
   import Forum from "$lib/Forum.svelte";
+  import Strategy from "$lib/Strategy.svelte";
   import SideTerminal from "$lib/SideTerminal.svelte";
   import { toggleSettings } from "$lib/settingsView.svelte";
   import {
@@ -153,8 +154,9 @@
       k === "m" && e.shiftKey ? toggleMcp :
       k === "a" && e.shiftKey ? toggleAgents :
       k === "j" && e.shiftKey ? toggleFleet :
-      k === "w" && dock.shell && (forum.open || document.activeElement?.closest(".side-term")) ? closeDock :
-      k === "w" && forum.open ? closeForum :
+      k === "y" && e.shiftKey ? toggleStrategy :
+      k === "w" && dock.shell && (pageOpen() || document.activeElement?.closest(".side-term")) ? closeDock :
+      k === "w" && pageOpen() ? closeForum :
       // ⌥⌘0…5: Custom, then the layout presets (by key position: ⌥ turns the digits into other characters)
       e.altKey && /^Digit[0-5]$/.test(e.code) ? () => setPreset(L.PRESETS[+e.code.slice(5) - 1] ?? "custom") :
       // ⇧⌘ + arrows: focus the pane that way, from any pane (terminals pass ⌘ keys on; editors' select-to-edge loses out)
@@ -284,8 +286,8 @@
     <!-- The Forum stands in for the panes; they stay mounted (terminals keep running). The other views open in the drawer beside them. -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="stage" onpointerdown={() => (app.treeFocused = false)}>
-      <main class:away={forum.open}><Board /></main>
-      {#if forum.open}<Forum />{/if}
+      <main class:away={pageOpen()}><Board /></main>
+      {#if forum.open}<Forum />{:else if strategy.open}<Strategy />{/if}
       <!-- Not an #if: its prop would turn null under it as it closes -->
       {#each dock.shell ? [dock.shell] : [] as shell}<SideTerminal {shell} />{/each}
     </div>

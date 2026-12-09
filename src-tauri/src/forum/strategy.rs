@@ -7,6 +7,7 @@
 //! where a sandboxed agent may write. Each note is copied here when its stage ends, because the worktree goes in the end.
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
@@ -73,6 +74,7 @@ pub struct Card {
     pub delivered_at: Option<i64>,
     pub created_at: i64,
     pub stages: Vec<Stage>, // oldest first
+    pub ahead: i64,         // commits main doesn't have, as of this look
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -80,7 +82,14 @@ pub struct Card {
 pub struct Board {
     pub columns: Vec<Column>,
     pub cards: Vec<Card>,
-    pub delivered: Vec<Card>, // latest first
+    pub delivered: Vec<Card>,           // latest first
+    pub mains: BTreeMap<String, Main>, // each repo's branch work merges into, by its main checkout
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Main {
+    pub branch: String,
+    pub tip: String,
 }
 
 /// The file an agent's stage is described in, and reported through (`pretorium stage`).
@@ -224,6 +233,7 @@ fn card(r: &Row) -> rusqlite::Result<Card> {
         delivered_at: r.get(10)?,
         created_at: r.get(11)?,
         stages: vec![],
+        ahead: 0,
     })
 }
 
@@ -305,11 +315,13 @@ fn seed(c: &Connection, board: &str) -> Res<()> {
 
 fn load(c: &Connection, board: &str) -> Res<Board> {
     let live = all(c, &format!("SELECT {CARD} FROM strategy_cards WHERE board = ?1 AND delivered_at IS NULL ORDER BY moved_at DESC, id DESC"), [board], card)?;
-    let done = all(c, &format!("SELECT {CARD} FROM strategy_cards WHERE board = ?1 AND delivered_at IS NOT NULL ORDER BY delivered_at DESC LIMIT 30"), [board], card)?;
+    // A card whose worktree went without its work reaching main left the board: its record stays, out of sight
+    let done = all(c, &format!("SELECT {CARD} FROM strategy_cards WHERE board = ?1 AND delivered_at IS NOT NULL AND merged_sha IS NOT NULL ORDER BY delivered_at DESC LIMIT 30"), [board], card)?;
     Ok(Board {
         columns: columns(c, board)?,
         cards: live.into_iter().map(|k| with_stages(c, k)).collect::<Res<_>>()?,
         delivered: done.into_iter().map(|k| with_stages(c, k)).collect::<Res<_>>()?,
+        mains: BTreeMap::new(),
     })
 }
 
@@ -354,6 +366,7 @@ pub struct StageStarted {
     pub card: Card,
     pub stage: Stage,
     pub prompt_path: Option<String>, // none when it was only queued
+    pub prompt: String,              // all of it, the text Pretorium adds included: OpenCode's is pasted in
     pub setup: bool,                 // the repo's setup command should run first: no agent has got going on this card yet
 }
 
@@ -370,10 +383,55 @@ impl Forum {
     /// A board, with its first columns if it never had any, and whatever its agents have reported since the last look.
     pub fn strategy_board(&self, board: &str, now: i64) -> Res<Board> {
         self.collect(now)?;
-        self.db(|c| {
+        let (mains, ahead) = self.sweep(board, now)?;
+        let mut b = self.db(|c| {
             seed(c, board)?;
             load(c, board)
-        })
+        })?;
+        for k in &mut b.cards {
+            k.ahead = ahead.get(&k.id).copied().unwrap_or(0);
+        }
+        b.mains = mains;
+        Ok(b)
+    }
+
+    /// What git says of a board's cards now: each repo's main tip, and each card's commits ahead of it. A card whose
+    /// worktree is gone is settled: delivered if main has its work, else off the board. Nothing is decided for a repo git
+    /// can't list, and a worktree mid-rebase (no branch) is still there.
+    fn sweep(&self, board: &str, now: i64) -> Res<(BTreeMap<String, Main>, BTreeMap<i64, i64>)> {
+        let cards = self.db(|c| all(c, &format!("SELECT {CARD} FROM strategy_cards WHERE board = ?1 AND delivered_at IS NULL"), [board], card))?;
+        let git = |dir: &str, args: &[&str]| crate::git_sync(dir, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).map(|o| o.trim().to_string());
+        let (mut mains, mut ahead) = (BTreeMap::new(), BTreeMap::new());
+        for repo in cards.iter().map(|k| k.repo.as_str()).collect::<BTreeSet<_>>() {
+            let Ok(listed) = git(repo, &["worktree", "list", "--porcelain"]) else { continue };
+            let base = local::default_base(Path::new(repo));
+            let main_tip = git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{base}")]).unwrap_or_default();
+            mains.insert(repo.to_string(), Main { branch: base.clone(), tip: main_tip.clone() });
+            for k in cards.iter().filter(|k| k.repo == repo) {
+                // git prints paths resolved: a folder opened through a link must still match
+                let real = std::fs::canonicalize(&k.worktree).ok();
+                let here = |p: &str| p == k.worktree || real.as_deref().is_some_and(|r| std::fs::canonicalize(p).ok().as_deref() == Some(r));
+                if listed.lines().filter_map(|l| l.strip_prefix("worktree ")).any(here) {
+                    let Ok(tip) = git(&k.worktree, &["rev-parse", "HEAD"]) else { continue };
+                    let n = git(repo, &["rev-list", "--count", &format!("{main_tip}..{tip}")]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+                    ahead.insert(k.id, n);
+                    let branch = git(&k.worktree, &["branch", "--show-current"]).unwrap_or_default();
+                    // Only work main doesn't have is worth remembering: a worktree that goes with none wasn't delivered
+                    let tip = if n > 0 { tip } else { String::new() };
+                    if tip != k.tip || (!branch.is_empty() && branch != k.branch) {
+                        let branch = if branch.is_empty() { k.branch.clone() } else { branch };
+                        self.db(|c| c.execute("UPDATE strategy_cards SET tip = ?2, branch = ?3 WHERE id = ?1", params![k.id, tip, branch]).map_err(err))?;
+                    }
+                } else {
+                    let delivered = !k.tip.is_empty() && !main_tip.is_empty() && gitops::is_in(repo, &base, &k.tip).unwrap_or(false);
+                    self.db(|c| {
+                        c.execute("UPDATE strategy_cards SET delivered_at = ?2, merged_sha = ?3 WHERE id = ?1", params![k.id, now, delivered.then_some(&main_tip)]).map_err(err)?;
+                        c.execute("DELETE FROM strategy_stages WHERE card_id = ?1 AND state = 'queued'", [k.id]).map_err(err)
+                    })?;
+                }
+            }
+        }
+        Ok((mains, ahead))
     }
 
     /// Put a worktree in a column (or back on the shelf) without starting anything. A card waiting to start there stops waiting.
@@ -398,6 +456,35 @@ impl Forum {
                 .map_err(err)?;
             c.execute("DELETE FROM strategy_stages WHERE card_id = ?1 AND state = 'queued'", [id]).map_err(err)?;
             card_get(c, &p.board, id)
+        })
+    }
+
+    /// A worktree made for a new card, from the repo's main branch, put in `column` without starting anything.
+    pub fn strategy_create(&self, board: &str, n: &NewWorktree, column: Option<i64>, now: i64) -> Res<Card> {
+        if let Some(col) = column {
+            self.db(|c| column_get(c, board, col))?;
+        }
+        let lock = self.repo_lock(&n.repo);
+        let _one_at_a_time = lock.lock().unwrap();
+        self.new_card(board, n, column, now)
+    }
+
+    fn new_card(&self, board: &str, n: &NewWorktree, column: Option<i64>, now: i64) -> Res<Card> {
+        if n.name.trim().is_empty() {
+            return Err("Name the worktree first".into());
+        }
+        let base = local::default_base(Path::new(&n.repo));
+        let (branch, path) = new_worktree_name(&n.repo, &n.name);
+        gitops::ensure_worktree(&n.repo, &branch, &path, &base)?;
+        self.db(|c| {
+            let id: i64 = c
+                .query_row(
+                    "INSERT INTO strategy_cards (board, repo, worktree, branch, title, column_id, moved_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7) RETURNING id",
+                    params![board, n.repo, path, branch, n.name.trim(), column, now],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            card_get(c, board, id)
         })
     }
 
@@ -459,19 +546,7 @@ impl Forum {
         let base = local::default_base(Path::new(repo));
         // The card, or a worktree made for a new one
         let mut card = match (&req.new, req.card) {
-            (Some(n), _) => {
-                let (branch, path) = new_worktree_name(repo, &n.name);
-                gitops::ensure_worktree(repo, &branch, &path, &base)?;
-                let id: i64 = self.db(|c| {
-                    c.query_row(
-                        "INSERT INTO strategy_cards (board, repo, worktree, branch, title, column_id, moved_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7) RETURNING id",
-                        params![req.board, repo, path, branch, n.name.trim(), req.column, now],
-                        |r| r.get(0),
-                    )
-                    .map_err(err)
-                })?;
-                self.db(|c| card_get(c, &req.board, id))?
-            }
+            (Some(n), _) => self.new_card(&req.board, n, Some(req.column), now)?,
             (None, Some(id)) => self.db(|c| card_get(c, &req.board, id))?,
             (None, None) => return Err("Start on which card?".into()),
         };
@@ -507,7 +582,7 @@ impl Forum {
                     )
                     .map_err(err)?;
                 c.execute("UPDATE strategy_cards SET column_id = ?2, moved_at = ?3 WHERE id = ?1", params![card.id, col.id, now]).map_err(err)?;
-                Ok(StageStarted { card: card_get(c, &req.board, card.id)?, stage: s, prompt_path: None, setup: false })
+                Ok(StageStarted { card: card_get(c, &req.board, card.id)?, stage: s, prompt_path: None, prompt: String::new(), setup: false })
             });
         }
 
@@ -558,9 +633,9 @@ impl Forum {
             state: "started".into(),
             summary: String::new(),
         };
+        let prompt = format!("{}\n\n{}", req.prompt.trim_end(), fixed_text(s.id, &col.note));
         let run = write_stage(Path::new(&card.worktree), &file).and_then(|_| {
-            let prompt = format!("{}\n\n{}", req.prompt.trim_end(), fixed_text(s.id, &col.note));
-            self.start_run_locked(StartRun { task_id: None, branch: Some(branch.clone()), repo: repo.into(), base: base.clone(), agent: req.agent.clone(), shell_id: req.shell_id.clone(), prompt }, now)
+            self.start_run_locked(StartRun { task_id: None, branch: Some(branch.clone()), repo: repo.into(), base: base.clone(), agent: req.agent.clone(), shell_id: req.shell_id.clone(), prompt: prompt.clone() }, now)
         });
         let started = match run {
             Ok(r) => r,
@@ -574,7 +649,7 @@ impl Forum {
             c.execute("UPDATE strategy_cards SET column_id = ?2, moved_at = ?3 WHERE id = ?1", params![card.id, col.id, now]).map_err(err)?;
             let card = card_get(c, &req.board, card.id)?;
             let stage = card.stages.iter().find(|x| x.id == s.id).cloned().ok_or("stage gone")?;
-            Ok(StageStarted { card, stage, prompt_path: Some(started.prompt_path), setup })
+            Ok(StageStarted { card, stage, prompt_path: Some(started.prompt_path), prompt, setup })
         })
     }
 
@@ -599,7 +674,7 @@ impl Forum {
             c.execute("UPDATE strategy_stages SET run_id = ?2 WHERE id = ?1", params![s.id, started.run.id]).map_err(err)?;
             let card = card_get(c, board, card.id)?;
             let stage = card.stages.iter().find(|x| x.id == s.id).cloned().ok_or("stage gone")?;
-            Ok(StageStarted { card, stage, prompt_path: None, setup: false })
+            Ok(StageStarted { card, stage, prompt_path: None, prompt: String::new(), setup: false })
         })
     }
 
@@ -742,6 +817,11 @@ pub async fn strategy_get(app: AppHandle, board: String) -> Res<Board> {
 #[tauri::command]
 pub async fn strategy_place(app: AppHandle, req: Place) -> Res<Card> {
     change(app, move |f| f.strategy_place(&req, super::now_ms())).await
+}
+
+#[tauri::command]
+pub async fn strategy_create(app: AppHandle, board: String, new: NewWorktree, column: Option<i64>) -> Res<Card> {
+    change(app, move |f| f.strategy_create(&board, &new, column, super::now_ms())).await
 }
 
 #[tauri::command]
@@ -972,6 +1052,34 @@ mod tests {
         let back = f.forum.strategy_place(&p(&wt, None), 3).unwrap();
         assert_eq!((back.id, back.column_id), (card.id, None));
         assert!(f.forum.strategy_place(&p("/nowhere", None), 4).is_err());
+    }
+
+    #[test]
+    fn a_worktree_gone_with_its_work_in_main_is_delivered_and_an_empty_one_just_goes() {
+        let f = Fixture::new("strategy-gone");
+        let c = cols(&f);
+        let s = f.forum.strategy_start(&req(&f, None, c[0].id, "shell-1"), &|_| {}, 5).unwrap();
+        let wt = s.card.worktree.clone();
+        std::fs::write(Path::new(&wt).join("feature.txt"), "x").unwrap();
+        git(&wt, &["add", "feature.txt"]);
+        git(&wt, &["commit", "-qm", "feature"]);
+        let b = f.forum.strategy_board(BOARD, 6).unwrap();
+        assert_eq!((b.cards[0].ahead, b.mains[&f.repo].branch.as_str()), (1, "main"));
+        // Mid-rebase there's no branch: still on the board
+        git(&wt, &["checkout", "-q", "--detach"]);
+        assert_eq!(f.forum.strategy_board(BOARD, 7).unwrap().cards.len(), 1);
+        git(&wt, &["checkout", "-q", "feat/drop-files"]);
+        // Merged and removed by hand
+        git(&f.repo, &["merge", "-q", "--no-ff", "-m", "merge", "feat/drop-files"]);
+        git(&f.repo, &["worktree", "remove", "--force", &wt]);
+        let b = f.forum.strategy_board(BOARD, 8).unwrap();
+        assert!(b.cards.is_empty());
+        assert_eq!(b.delivered.iter().map(|k| k.id).collect::<Vec<_>>(), [s.card.id]);
+        // An empty one, removed: gone, not delivered
+        let e = f.forum.strategy_start(&StartStage { new: Some(NewWorktree { repo: f.repo.clone(), name: "Empty".into() }), ..req(&f, None, c[0].id, "shell-2") }, &|_| {}, 9).unwrap();
+        git(&f.repo, &["worktree", "remove", "--force", &e.card.worktree]);
+        let b = f.forum.strategy_board(BOARD, 10).unwrap();
+        assert!(b.cards.is_empty() && b.delivered.len() == 1);
     }
 
     #[test]
