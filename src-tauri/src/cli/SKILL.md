@@ -40,6 +40,10 @@ pretorium pr view 18 --comments --unresolved
 
 Fix each one, commit, then mark it resolved: `pretorium pr resolve 18 <comment-id>`. Reply with `pretorium pr comment 18 --body-file -` when a comment needs an answer instead of a change.
 
+## Strategy stages
+
+When Pretorium's Strategy board started you, your prompt ends with what to write and a `pretorium stage done N` command. Write the note it names in `.pretorium/strategy/`, then run that command; if the work can't be done as asked, write why there and run `pretorium stage problem N "what's wrong"`. Earlier steps' notes are in the same folder. Moving the work on is the user's call: never start the next step yourself. A delivery's prompt lists its own steps; after merging, `pretorium stage clean N` removes the worktree and branch, and only if main has all their work.
+
 ## Rules
 
 - Never merge, close, delete or publish anything unless you were asked to. Those commands ask for confirmation; don't pass `--yes` on your own.

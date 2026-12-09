@@ -8,13 +8,15 @@ import type { Provider } from "./usageStats";
 export const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
 
 /** What to type in a fresh shell to start `agent` (started by `command`) on a task, and what to type into it after. A
- * setup command runs first, and the agent only if it worked. */
-export function taskLaunch(agent: Provider, command: string, prompt: string, promptPath: string, setup = ""): { command: string; steps: Step[] } {
+ * setup command runs first, and the agent only if it worked. `addDir`: another folder it works in, for the agents that
+ * take one (after the prompt: Claude's takes a list, and would take the prompt for one of them). */
+export function taskLaunch(agent: Provider, command: string, prompt: string, promptPath: string, setup = "", addDir = ""): { command: string; steps: Step[] } {
   const read = `"$(cat ${quote(promptPath)})"`;
   const start = (c: string) => (setup.trim() ? `${setup.trim()} && ${c}` : c);
   switch (agent) {
     case "claude":
     case "codex":
+      return { command: start(`${command} ${read}${addDir ? ` --add-dir ${quote(addDir)}` : ""}`), steps: [] };
     case "grok":
     case "muse":
       return { command: start(`${command} ${read}`), steps: [] };

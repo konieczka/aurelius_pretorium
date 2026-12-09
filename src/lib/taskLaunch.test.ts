@@ -52,3 +52,8 @@ test("no session, or another agent's, or an agent we don't know: start it afresh
   expect(resumeCommand("claude", { agent: "codex", id: "x1", cwd: "/w" }, "/w")).toBeNull();
   expect(resumeCommand("other", { agent: "other", id: "o1", cwd: "/w" }, "/w")).toBeNull();
 });
+
+test("a delivery's agent gets the worktree as a folder it works in, after the prompt", () => {
+  expect(taskLaunch("claude", "claude", "Do it", PATH, "", "/w/my tree").command).toBe(`claude "$(cat '${PATH}')" --add-dir '/w/my tree'`);
+  expect(taskLaunch("grok", "grok", "Do it", PATH, "", "/w/t").command).toBe(`grok "$(cat '${PATH}')"`);
+});

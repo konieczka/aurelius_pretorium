@@ -768,8 +768,11 @@ fn pr(repo: &Path, sub: &str, args: &Args) -> Out {
             local::mark_merged(repo, &head, &sha, now)?;
             println!("Merged L-{} into {base} ({}).", it.number, &sha[..sha.len().min(8)]);
             if args.has("delete-branch") {
-                gitops::cleanup(&key(repo), &base, &head, true)?;
+                let kept = gitops::cleanup(&key(repo), &base, &head, Some(&sha))?;
                 println!("Deleted {head} and its worktree.");
+                if let Some(k) = kept {
+                    println!("Its ignored files (.env and the like) are kept in {k}.");
+                }
             }
             Ok(())
         }

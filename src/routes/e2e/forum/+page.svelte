@@ -24,14 +24,14 @@
 
     const shells = ((window as unknown as { __e2eShells: unknown }).__e2eShells = {}) as Record<string, unknown>;
     const calls: { cmd: string; args: unknown }[] = ((window as unknown as { __e2eCalls: unknown[] }).__e2eCalls = []) as never;
-    const served = /^(git|find_repos|read_file|task_[a-z_]+|run_[a-z]+|comment_[a-z_]+|check_[a-z]+|commit_remaining|review_[a-z]+|repo_settings_[a-z]+|pull_list)$/;
+    const served = /^(git|find_repos|read_file|task_[a-z_]+|run_[a-z]+|comment_[a-z_]+|check_[a-z]+|commit_remaining|review_[a-z]+|repo_settings_[a-z]+|pull_list|strategy_[a-z_]+)$/;
     const { mockIPC, mockWindows } = await import("@tauri-apps/api/mocks");
     mockWindows("main");
     mockIPC(async (cmd, args) => {
       if (cmd === "pty_status") return structuredClone(shells);
       if (cmd === "agent_launchers") return [{ agent: "claude", command: "claude" }, { agent: "codex", command: "codex" }, { agent: "grok", command: null }];
-      // Dialogs are answered yes (`ask` is this, with Yes and No buttons): a test goes through with what it starts
-      if (cmd === "plugin:dialog|message") return calls.push({ cmd, args }), "Yes";
+      // Dialogs are answered yes, or with their own OK label (`ask` is this): a test goes through with what it starts
+      if (cmd === "plugin:dialog|message") return calls.push({ cmd, args }), ((args as { buttons?: { OkCancelCustom?: string[] } }).buttons?.OkCancelCustom?.[0] ?? "Yes");
       const github = (window as unknown as { __e2eGitHub?: (repo: string) => unknown }).__e2eGitHub;
       if (cmd === "gh_forum" && github) return github((args as { repo: string }).repo);
       // The fixtures are inside this project's own repo, which git would find from there

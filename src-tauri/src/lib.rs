@@ -369,6 +369,22 @@ fn pty_kill(ptys: State<Ptys>, id: String) {
     }
 }
 
+/// End shell `id` and what runs in it, as closing its tab does, and wait until they're gone: Strategy starts the next
+/// agent in the same worktree right after. Blocks for up to a few seconds.
+pub(crate) fn end_shell(app: &AppHandle, id: &str) {
+    let ptys = app.state::<Ptys>();
+    ptys.resumes.forget(id);
+    let s = ptys.sessions.lock().unwrap().remove(id);
+    if let Some(s) = s {
+        hang_up(s);
+    }
+}
+
+/// Whether an agent runs in shell `id` now.
+pub(crate) fn shell_has_agent(app: &AppHandle, id: &str) -> bool {
+    app.state::<Ptys>().sessions.lock().unwrap().get(id).is_some_and(|s| s.running.is_some())
+}
+
 /// The session tab `id`'s agent was last in, if it hasn't been ended since.
 #[tauri::command]
 fn agent_resume(ptys: State<Ptys>, id: String) -> Option<resume::Resume> {
@@ -1448,7 +1464,7 @@ pub fn run() {
                 ])?,
                 &Submenu::with_items(h, "View", true, &[
                     &item("reload", "Reload", "CmdOrCtrl+R")?, &item("force-reload", "Force Reload", "CmdOrCtrl+Shift+R")?, &P::separator(h)?,
-                    &item("key:b", "Toggle Sidebar", "CmdOrCtrl+B")?, &P::separator(h)?,
+                    &item("key:b", "Toggle Sidebar", "CmdOrCtrl+B")?, &item("key:shift+y", "Strategy", "CmdOrCtrl+Shift+Y")?, &P::separator(h)?,
                     &item("key:l", "Open Location", "CmdOrCtrl+L")?, &item("key:[", "Back", "CmdOrCtrl+[")?, &item("key:]", "Forward", "CmdOrCtrl+]")?, &P::separator(h)?,
                     &item("key:shift+ArrowUp", "Focus Pane Above", "CmdOrCtrl+Shift+Up")?, &item("key:shift+ArrowDown", "Focus Pane Below", "CmdOrCtrl+Shift+Down")?,
                     &item("key:shift+ArrowLeft", "Focus Pane on the Left", "CmdOrCtrl+Shift+Left")?, &item("key:shift+ArrowRight", "Focus Pane on the Right", "CmdOrCtrl+Shift+Right")?, &P::separator(h)?,
@@ -1537,7 +1553,7 @@ pub fn run() {
             follow_cursor, mouse_down, pty_open, pty_write, pty_answer, pty_resize, pty_detach, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, activity::activity_record, activity::activity_ping, activity::activity_focus, activity::activity_stats, activity::activity_clear, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, cli::doctor::pretorium_doctor, cli::doctor::pretorium_fix, cli::doctor::pretorium_skill_updated, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
             web::web_show, web::web_hide, web::web_close, web::web_hide_all, web::web_navigate, web::web_go, web::web_reload, web::web_stop, web::web_focus, web::web_focused, web::web_sign_out_shared,
             logins::web_login_answer, logins::web_login_fill, logins::web_login_forget,
-            forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set, forum::pull_list, forum::forum_stamp, forum::github::gh_forum, forum::github::gh
+            forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set, forum::pull_list, forum::forum_stamp, forum::github::gh_forum, forum::github::gh, forum::strategy::strategy_get, forum::strategy::strategy_place, forum::strategy::strategy_create, forum::strategy::strategy_start, forum::strategy::strategy_start_queued, forum::strategy::strategy_queued, forum::strategy::strategy_card_of_shell, forum::strategy::strategy_delivery_check, forum::strategy::strategy_resume, forum::strategy::strategy_column_save, forum::strategy::strategy_column_move, forum::strategy::strategy_column_remove
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
