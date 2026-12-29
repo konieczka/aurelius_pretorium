@@ -8,7 +8,7 @@
   import { HighlightStyle, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
   import { languages } from "@codemirror/language-data";
   import { tags as t } from "@lezer/highlight";
-  import { blockLinks, renderMarkdown } from "./markdown";
+  import { documentLink, renderLocalMarkdown } from "./markdown";
   import { app, openBrowserBeside } from "./state.svelte";
   import { findTab } from "./layout";
 
@@ -268,7 +268,7 @@
   // Sanitizing is mandatory: preview HTML runs in a window that can call the pty commands.
   const svg = $derived(isSvg(path));
   const drawing = $derived(isDrawing(path));
-  const html = $derived(preview && !svg && !drawing && app.dirty[tabId] !== undefined ? renderMarkdown(text(tabId)) : "");
+  const html = $derived(preview && !svg && !drawing && app.dirty[tabId] !== undefined ? renderLocalMarkdown(text(tabId)) : "");
   // SVG preview draws the editor's text (unsaved edits too) as an <img>: scripts inside never run.
   const svgSrc = $derived(preview && svg && app.dirty[tabId] !== undefined ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text(tabId))}` : "");
 </script>
@@ -302,7 +302,7 @@
   {#if svgSrc}{#key svgSrc}<Media {path} src={svgSrc} />{/key}{/if}
 {:else if preview}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="md md-content selectable" onclick={blockLinks}>
+  <div class="md md-content selectable" onclick={(ev) => documentLink(ev, path, tabId)}>
     {@html html}
   </div>
 {/if}

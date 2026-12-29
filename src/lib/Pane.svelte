@@ -10,7 +10,7 @@
 
   export const tabLabel = (t: Tab) =>
     t.kind === "file" ? t.path.split("/").pop() || "Untitled" :
-    t.kind === "web" ? t.title || (t.url ? hostOf(t.url) : "New Tab") :
+    t.kind === "web" ? t.title || t.artifact?.split("/").pop() || (t.url ? hostOf(t.url) : "New Tab") :
     t.kind === "db" ? t.name :
     t.kind === "diff" ? `${t.path.split("/").pop()} (${t.base && t.base === t.ref ? t.ref.slice(0, 12) : t.base && t.ref ? `${t.base.slice(0, 7)}..${t.ref.slice(0, 7)}` : t.ref ? t.ref.slice(0, 7) : t.staged ? "Index" : "Working Tree"})` :
     t.name || agentTask(t) || (t.agent && agentProvider[t.agent] ? providerName[agentProvider[t.agent]] : app.titles[t.id] || "Terminal");

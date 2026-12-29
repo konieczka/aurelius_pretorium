@@ -6,6 +6,18 @@ git alongside, plus views for the agents' usage limits, skills and settings.
 
 Built with Tauri 2 (Rust) and SvelteKit (Svelte 5).
 
+## Opening local links
+
+Click a file path or a named link in a terminal to open it beside the agent. Relative paths start in that
+terminal’s working directory. Links in local Markdown previews start in the document’s folder.
+
+HTML reports and PDFs open in a private browser pane. HTML can load scripts, styles and images from its folder
+and subfolders. Press ⌘R in the preview to reload a regenerated report. Open HTML from the file tree to edit it.
+Images and other supported media use their built-in viewers. A link like `src/main.rs:12:5` jumps to the line and
+column in the editor. Archives and unsupported binaries are revealed in Finder.
+
+For web addresses in a terminal, click to copy or ⌘-click to open in Pretorium.
+
 ## Development
 
 ```sh

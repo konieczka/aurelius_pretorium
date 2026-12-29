@@ -83,10 +83,10 @@
   listen<{ id: string; url: string; title?: string; loading?: boolean; back?: boolean; forward?: boolean }>("web-state", ({ payload: p }) => {
     const t = webTab(p.id);
     if (!t) return;
-    if (p.url && p.url !== "about:blank") t.url = p.url;
+    if (p.url && p.url !== "about:blank" && (!t.artifact || p.url.startsWith("file:"))) t.url = p.url;
     if (p.title !== undefined) t.title = p.title || undefined;
     if (p.loading !== undefined) loading[p.id] = p.loading;
-    if (p.loading === false || p.title) visit(t.url, t.title);
+    if (!t.artifact && (p.loading === false || p.title)) visit(t.url, t.title);
     if (p.back !== undefined) nav[p.id] = { back: p.back, forward: !!p.forward };
     // Off to another site: its icon isn't this one (it sends its own once it has loaded)
     if (p.loading && icons[p.id] && originOf(p.url) !== icons[p.id].origin) delete icons[p.id];
@@ -105,7 +105,10 @@
     else delete icons[p.id];
   });
   // A link that opens a new window (target=_blank, window.open): a tab right after its page's
-  listen<[string, string]>("web-open", ({ payload: [from, url] }) => webTab(from) && openBrowser(url, from));
+  listen<[string, string]>("web-open", ({ payload: [from, url] }) => {
+    const t = webTab(from);
+    if (t && !t.artifact) openBrowser(url, from);
+  });
 
   // This page just (re)loaded; the backend's views didn't. Hide them until their tabs mount again.
   invoke("web_hide_all").catch(() => {});
@@ -119,7 +122,7 @@
 </script>
 
 <script lang="ts">
-  import { ArrowLeft, ArrowRight, ExternalLink, Globe, KeyRound, RotateCw, X } from "@lucide/svelte";
+  import { ArrowLeft, ArrowRight, ExternalLink, FolderSearch, Globe, KeyRound, RotateCw, X } from "@lucide/svelte";
   import { picking } from "./QuickPick.svelte";
   import { zoomLevel } from "./zoom";
   import { hostOf, matches, toUrl } from "./web";
@@ -184,7 +187,7 @@
       last = key;
       if (!shown) return send(id, () => invoke("web_hide", { id })), true;
       // Opening its first page settles its project: whose cookies and logins
-      const where = { project: tab.project ?? null, folder: tab.folder ?? app.workspace };
+      const where = tab.artifact ? { artifact: tab.artifact } : { project: tab.project ?? null, folder: tab.folder ?? app.workspace };
       const args = { id, url: tab.url, ...where, x: r.left * z, y: r.top * z, width: r.width * z, height: r.height * z, radius: radius() * z };
       send(id, () =>
         invoke<string | null>("web_show", args).then(
@@ -292,7 +295,13 @@
   const forget = (user: string) => invoke("web_login_forget", { id, user }).catch(() => {});
 
   // A load that fails may never report finishing: Stop also clears it
-  const reload = () => (loading[id] ? ((loading[id] = false), invoke("web_stop", { id })) : invoke("web_reload", { id })).catch(() => {});
+  function reload() {
+    if (error && !created) {
+      error = "";
+      return;
+    }
+    (loading[id] ? ((loading[id] = false), invoke("web_stop", { id })) : invoke("web_reload", { id })).catch(() => {});
+  }
 </script>
 
 <div class="browser">
@@ -308,6 +317,8 @@
       class:loading={loading[id]}
       bind:this={input}
       bind:value={address}
+      readonly={!!tab.artifact}
+      aria-label={tab.artifact ? "Local preview" : "Address"}
       placeholder="Search or enter an address"
       spellcheck="false"
       autocomplete="off"
@@ -318,12 +329,16 @@
       aria-activedescendant={suggesting ? `pick-${id}-${sel}` : undefined}
       onfocus={() => input.select()}
       onblur={() => (editing = false)}
-      onkeydown={key}
+      onkeydown={tab.artifact ? undefined : key}
     />
     {#if saved.length}
       <button class="icon-btn" class:on={showLogins} onclick={() => (showLogins = !showLogins)} title="Saved logins"><KeyRound size={13} strokeWidth={1.5} /></button>
     {/if}
-    <button class="icon-btn" onclick={() => invoke("open_url", { url: tab.url }).catch(() => {})} disabled={!/^https?:/.test(tab.url)} title="Open in your browser"><ExternalLink size={13} strokeWidth={1.5} /></button>
+    {#if tab.artifact}
+      <button class="icon-btn" onclick={() => invoke("reveal_path", { path: tab.artifact }).catch(() => {})} title="Reveal in Finder"><FolderSearch size={14} strokeWidth={1.5} /></button>
+    {:else}
+      <button class="icon-btn" onclick={() => invoke("open_url", { url: tab.url }).catch(() => {})} disabled={!/^https?:/.test(tab.url)} title="Open in your browser"><ExternalLink size={13} strokeWidth={1.5} /></button>
+    {/if}
     {@render trail?.()}
   </div>
   <!-- Strips under the toolbar, not over the page: the page is a native view, above anything of ours in its place -->

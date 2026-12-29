@@ -138,6 +138,13 @@ async fn dispatch(cmd: &str, a: Value, dbs: &db::Dbs) -> Res<Value> {
             let found = crate::existing_files(arg(&a, "bases")?, arg(&a, "paths")?).await;
             json(Ok(found.into_iter().map(|f| f.filter(|f| in_fixtures(f))).collect::<Vec<_>>()))
         }
+        "linked_file" => {
+            let bases: Vec<String> = arg(&a, "bases")?;
+            let path = crate::existing_file(&bases, &s("path"))
+                .filter(|f| Path::new(f).canonicalize().is_ok_and(|p| in_fixtures(&p.to_string_lossy())))
+                .ok_or("File not found")?;
+            json(crate::inspect_link(path))
+        }
         "open_file" if in_fixtures(&s("path")) => json(crate::open_file(s("path")).await),
         "read_file" if in_fixtures(&s("path")) => json(crate::read_file(s("path")).await),
         "find_repos" if in_fixtures(&s("root")) => json(crate::repos::find_repos(s("root")).await),

@@ -9,7 +9,8 @@ export type Tab =
   | { id: string; kind: "diff"; path: string; staged: boolean; orig?: string; ref?: string; base?: string; root?: string }
   // url "" = a new tab waiting for an address; title = the page's, last seen. project: whose its pages are (their
   // cookies and saved logins), settled when it first opens one ("" none); folder: the one it was opened from, until then
-  | { id: string; kind: "web"; url: string; title?: string; project?: string; folder?: string }
+  // artifact: the local file that opened this isolated preview, retained across navigation and relaunch.
+  | { id: string; kind: "web"; url: string; title?: string; project?: string; folder?: string; artifact?: string }
   // a database on this machine (see db/); name: what the tab says; write: statements may change data
   | { id: string; kind: "db"; name: string; target: DbTarget; write?: boolean };
 /** Where a database is: a server's port, a container (exec'd into without one), or a SQLite file. root: its project. */
@@ -255,7 +256,7 @@ export function movePath(b: Board, from: string, to: string) {
 type Raw = any;
 const str = (v: unknown) => typeof v === "string";
 export const isTab = (t: Raw): t is Tab =>
-  !!t && str(t.id) && (t.kind === "term" ? str(t.cwd) : t.kind === "web" ? str(t.url) : t.kind === "db" ? str(t.name) && str(t.target?.engine) && str(t.target?.root) : (t.kind === "file" || t.kind === "diff") && str(t.path));
+  !!t && str(t.id) && (t.kind === "term" ? str(t.cwd) : t.kind === "web" ? str(t.url) && (t.artifact === undefined || str(t.artifact)) : t.kind === "db" ? str(t.name) && str(t.target?.engine) && str(t.target?.root) : (t.kind === "file" || t.kind === "diff") && str(t.path));
 const retired = (t: Raw) => t?.kind === "war"; // the War Table, since removed: without this, a board stored with one would be dropped whole
 
 /** A stored board, cleaned: tabs of kinds that are gone dropped, sizes and preset checked. Null if it isn't one. */

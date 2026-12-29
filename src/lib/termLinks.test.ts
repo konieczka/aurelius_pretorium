@@ -21,8 +21,17 @@ test("words, numbers, versions and folders on their own aren't", () => {
   expect(paths("in src/ and / and ..")).toEqual([]);
 });
 
-test("URLs are left to the web links", () => {
-  expect(paths("https://github.com/a/b.md and file:///tmp/x.txt")).toEqual([]);
+test("file URLs are clickable as a whole, other URLs never yield local paths", () => {
+  expect(paths("https://github.com/a/b.md?q=docs/file.md and file:///tmp/x.txt")).toEqual(["/tmp/x.txt"]);
+  expect(paths("vscode://file/tmp/x.txt ftp://files/hello.csv file://foreign/tmp/no.txt")).toEqual([]);
+  expect(pathRefs("Map (file:///tmp/first%20pass.html#map).")).toEqual([
+    { start: 5, text: "file:///tmp/first%20pass.html#map", path: "/tmp/first pass.html", suffix: "#map" },
+  ]);
+  expect(paths("docs/a%20b.png, docs/chart.svg")).toEqual(["docs/a b.png", "docs/chart.svg"]);
+  expect(pathRefs("docs/map.html?mode=all#chart.")[0]).toEqual({
+    start: 0, text: "docs/map.html?mode=all#chart", path: "docs/map.html", suffix: "?mode=all#chart",
+  });
+  expect(pathRefs("notes.pdf#page=5")[0]?.suffix).toBe("#page=5");
 });
 
 test("a line and column after the path are read off it", () => {

@@ -7,7 +7,7 @@
   import ProviderIcon from "./ProviderIcon.svelte";
   import Terminal, { disposeTerm } from "./Terminal.svelte";
   import { closeDock, dock, setDockWidth, strategy, type Docked } from "./forumView.svelte";
-  import { blockLinks, renderMarkdown } from "./markdown";
+  import { documentLink, renderLocalMarkdown } from "./markdown";
   import { currentStage } from "./strategy";
   import { fail, openAsPane, resumeCard } from "./strategyActions";
 
@@ -108,8 +108,8 @@
         <div class="paper">
           {#if s?.note}
             <span class="file"><FileText size={13} strokeWidth={1.5} />{s.noteFile}{#if s.summary}<span class="sum">· {s.summary}</span>{/if}</span>
-            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (only stops links navigating the app) -->
-            <div class="md md-content" onclick={blockLinks}>{@html renderMarkdown(s.note)}</div>
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (delegated anchor clicks) -->
+            <div class="md md-content" onclick={(ev) => documentLink(ev, `${s.dir}/.pretorium/strategy/${s.noteFile}`, shell.id)}>{@html renderLocalMarkdown(s.note)}</div>
           {:else if s}
             <p class="none">{s.columnName}'s agent left no note.</p>
           {/if}

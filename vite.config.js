@@ -33,6 +33,8 @@ function excalidrawFonts() {
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [sveltekit(), excalidrawFonts()],
+  // Discover the drawing viewer's lazy dependencies up front in E2E. A late optimization reload clears live test terminals.
+  optimizeDeps: process.env.VITE_E2E_HARNESS ? { include: ["@excalidraw/excalidraw", "react", "react-dom/client"] } : undefined,
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
