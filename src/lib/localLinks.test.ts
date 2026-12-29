@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { artifactUrl, linkViewer, localLink } from "./localLinks";
+import { artifactUrl, linkViewer, localLink, setThisHost } from "./localLinks";
 import { board, readBoard } from "./layout";
 
 test("agent links keep the target separate from its query, fragment and source position", () => {
@@ -21,6 +21,14 @@ test("other protocols, malformed URLs and nonlocal hosts don't become file paths
     "mailto:user@example.com", "data:text/html,test", "tauri://localhost/", "asset://localhost/tmp/file",
     "//host/file", "file://elsewhere/tmp/test", "file:////host/file", "file:///tmp/x%xx", "/tmp/bad%00name", "a\nb.txt",
   ]) expect(localLink(href)).toBeNull();
+});
+
+test("file URLs naming this machine, as GNU ls and ripgrep print them, are local", () => {
+  setThisHost("Mac.home");
+  expect(localLink("file://mac.home/tmp/a.md")).toEqual({ path: "/tmp/a.md" });
+  expect(localLink("file://elsewhere/tmp/test")).toBeNull();
+  setThisHost(null);
+  expect(localLink("file://mac.home/tmp/a.md")).toBeNull();
 });
 
 test("link routing preserves media, previews and editor positions, including mixed-case extensions", () => {

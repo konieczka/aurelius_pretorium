@@ -978,6 +978,17 @@ fn inspect_link(path: String) -> Res<LinkedFile> {
     Ok(LinkedFile { path, binary })
 }
 
+/// The name tools such as GNU ls and ripgrep put in the file:// links they print (gethostname, as they use).
+#[tauri::command]
+fn host_name() -> String {
+    let mut buf = [0u8; 256];
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return String::new();
+    }
+    let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
 #[tauri::command]
 async fn linked_file(bases: Vec<String>, path: String) -> Res<LinkedFile> {
     blocking(move || inspect_link(existing_file(&bases, &path).ok_or("File not found")?)).await
@@ -1571,7 +1582,7 @@ pub fn run() {
         .manage(db::Dbs::default())
         .manage(forum::github::Gh::default())
         .invoke_handler(tauri::generate_handler![
-            follow_cursor, mouse_down, pty_open, pty_write, pty_answer, pty_resize, pty_detach, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, linked_file, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, activity::activity_record, activity::activity_ping, activity::activity_focus, activity::activity_stats, activity::activity_clear, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, cli::doctor::pretorium_doctor, cli::doctor::pretorium_fix, cli::doctor::pretorium_skill_updated, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
+            follow_cursor, mouse_down, pty_open, pty_write, pty_answer, pty_resize, pty_detach, pty_kill, agent_resume, pty_status, list_dir, repos::find_repos, forum::agent_worktree, read_file, open_file, file_stamp, existing_files, linked_file, host_name, write_file, quit, allow_asset, show_window, create_file, create_dir, move_path, copy_path, clipboard_set_file, clipboard_files, clipboard_image, drag_files, save_drop, reveal_path, open_url, trash_path, git, stay_awake, sound_cues, activity::activity_record, activity::activity_ping, activity::activity_focus, activity::activity_stats, activity::activity_clear, usage::usage_stats, usage::usage_limits, infra::infra_scan, infra::infra_recipes, infra::infra_stop, infra::infra_docker, db::db_connect, db::db_disconnect, db::db_tree, db::db_rows, db::db_query, db::db_cancel, db::db_edit, db::db_completion, db::db_keys, db::db_value, db::db_command, db::db_files, skills::skills_scan, cli::doctor::pretorium_doctor, cli::doctor::pretorium_fix, cli::doctor::pretorium_skill_updated, skills::skill_create, skills::skill_link, skills::skill_delete, mcp::mcp_scan, mcp::mcp_reveal, mcp::mcp_add, mcp::mcp_copy, mcp::mcp_update, mcp::mcp_remove, mcp::mcp_set_enabled, agent_config::agent_configs, agent_config::agent_launchers, agent_config::agent_config_save, agent_config::agent_config_set,
             web::web_show, web::web_hide, web::web_close, web::web_hide_all, web::web_navigate, web::web_go, web::web_reload, web::web_stop, web::web_focus, web::web_focused, web::web_sign_out_shared,
             logins::web_login_answer, logins::web_login_fill, logins::web_login_forget,
             forum::task_list, forum::task_create, forum::task_update, forum::task_set_state, forum::run_start, forum::run_list, forum::comment_list, forum::comment_add, forum::comment_delete, forum::comment_resolve, forum::comment_mark_sent, forum::check_run, forum::check_cancel, forum::check_list, forum::check_latest, forum::check_log, forum::commit_remaining, forum::review_mergeable, forum::review_merge, forum::review_cleanup, forum::repo_settings_get, forum::repo_settings_set, forum::pull_list, forum::forum_stamp, forum::github::gh_forum, forum::github::gh, forum::strategy::strategy_get, forum::strategy::strategy_place, forum::strategy::strategy_create, forum::strategy::strategy_start, forum::strategy::strategy_start_queued, forum::strategy::strategy_queued, forum::strategy::strategy_card_of_shell, forum::strategy::strategy_delivery_check, forum::strategy::strategy_resume, forum::strategy::strategy_column_save, forum::strategy::strategy_column_move, forum::strategy::strategy_column_remove

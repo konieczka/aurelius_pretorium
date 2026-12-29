@@ -2,13 +2,17 @@ import { mediaKind } from "./media";
 
 export type LocalLink = { path: string; line?: number; col?: number; suffix?: string };
 
+// GNU ls, ripgrep, eza and fd name this machine in their file:// links. Another machine's files aren't ours to open.
+let thisHost = "";
+export const setThisHost = (host: string | null) => (thisHost = (host ?? "").toLowerCase());
+
 /** Targets supplied by OSC 8 or Markdown, including the file URLs printed by some CLIs. Decode once, after
  * separating the query/fragment so `%23` in a file name stays a literal #. Leave other protocols alone. */
 export function localLink(href: string): LocalLink | null {
   if (!href || /[\x00-\x1f\\]/.test(href) || href.startsWith("//")) return null;
   if (/^file:\//i.test(href)) {
     const url = URL.parse(href);
-    if (!url || url.hostname || url.pathname.startsWith("//")) return null;
+    if (!url || (url.hostname && url.hostname !== thisHost) || url.pathname.startsWith("//")) return null;
     href = url.pathname + url.search + url.hash;
   }
   const end = href.search(/[?#]/);

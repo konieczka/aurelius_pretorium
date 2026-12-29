@@ -10,9 +10,11 @@
   import { toast } from "./Toast.svelte";
   import { cssHex, theme } from "./theme.svelte";
   import { relaunchCommand, shells } from "./agents.svelte";
-  import { localLink } from "./localLinks";
+  import { localLink, setThisHost } from "./localLinks";
   import { fileLinkProvider } from "./termLinks";
   import * as L from "./layout";
+
+  invoke<string>("host_name").then(setThisHost, () => {});
 
   // ANSI colours per mode, tuned for the Aurelius surfaces (the alternate palettes keep them: same lightness).
   // xterm takes hex only; background, text, cursor and selection are read from the palette's CSS (termTheme).
@@ -150,16 +152,18 @@
     return [shells.all[tabId]?.cwd || (t?.kind === "term" && t.cwd) || cwd, app.workspace].filter(Boolean);
   }
 
-  // OSC 8 labels can hide any URI. Only web URLs and verified local files have actions here.
+  // OSC 8 labels can hide any URI. Only web URLs and verified local files open; anything else is copied.
   function linkClicked(tabId: string, cwd: string, ev: MouseEvent, uri: string) {
     if (/^https?:\/\//i.test(uri)) {
       if (ev.metaKey) openBrowserBeside(uri, tabId);
-      else copyText(uri).then((ok) => ok && toast("Link copied", ev.clientX, ev.clientY));
+      else linkCopied(ev, uri);
       return;
     }
     const ref = localLink(uri);
     if (ref) openLinkedFile(ev, ref, linkBases(tabId, cwd), tabId);
+    else if (!ev.metaKey) linkCopied(ev, uri); // mailto:, vscode://…
   }
+  const linkCopied = (ev: MouseEvent, uri: string) => copyText(uri).then((ok) => ok && toast("Link copied", ev.clientX, ev.clientY));
 
   function create(tabId: string, cwd: string, container: HTMLElement): Entry {
     const host = document.createElement("div");
