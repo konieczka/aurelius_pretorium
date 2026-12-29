@@ -8,6 +8,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewBuilder, WebviewUrl, Window};
 
+mod artifact;
+use artifact::Artifact;
+
 /// Labels of browser webviews: "web-<tab id>".
 pub const PREFIX: &str = "web-";
 fn label(id: &str) -> String {
@@ -17,9 +20,11 @@ fn label(id: &str) -> String {
 // WKWebView's own user agent names no browser, and some sites serve it a degraded page. Present as Safari.
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
-/// Native view (address) -> tab id, to tell which browser has keyboard focus.
 #[derive(Default)]
-pub struct Views(Mutex<HashMap<usize, String>>);
+pub struct Views {
+    native: Mutex<HashMap<usize, String>>, // native view address -> tab id, for keyboard focus
+    artifacts: Mutex<HashMap<String, Artifact>>, // only tabs created as local previews
+}
 
 /// What a page is doing, for the tab's label and address bar. Sent to every window; the one with the tab takes it.
 #[derive(Clone, serde::Serialize)]
@@ -302,6 +307,15 @@ fn allow(app: &AppHandle, url: &Url) -> bool {
     }
 }
 
+fn destination(app: &AppHandle, address: &str, preview: Option<&Artifact>) -> Res<Url> {
+    let url = address.parse().map_err(err)?;
+    match preview {
+        Some(a) => a.target(&url),
+        None => allow(app, &url).then_some(url),
+    }
+    .ok_or_else(|| format!("can't open {address} here"))
+}
+
 fn get(app: &AppHandle, id: &str) -> Res<Webview> {
     app.get_webview(&label(id)).ok_or_else(|| "no such browser tab".into())
 }
@@ -355,7 +369,7 @@ fn data_store(project: &str) -> Option<[u8; 16]> {
 /// Opening it, the tab's `project` is settled (see project_for; `folder` is the one it was opened from) and returned;
 /// it's passed back after, for the tab to keep its project, and so its store, across launches.
 #[tauri::command]
-pub async fn web_show(app: AppHandle, window: Window, id: String, url: String, project: Option<String>, folder: Option<String>, x: f64, y: f64, width: f64, height: f64, radius: f64) -> Res<Option<String>> {
+pub async fn web_show(app: AppHandle, window: Window, id: String, url: String, project: Option<String>, folder: Option<String>, artifact: Option<String>, x: f64, y: f64, width: f64, height: f64, radius: f64) -> Res<Option<String>> {
     let (pos, size) = (LogicalPosition::new(x, y), LogicalSize::new(width.max(1.0), height.max(1.0)));
     if let Some(wv) = app.get_webview(&label(&id)) {
         if wv.window().label() != window.label() {
@@ -366,11 +380,11 @@ pub async fn web_show(app: AppHandle, window: Window, id: String, url: String, p
         round(&wv, radius);
         return Ok(None);
     }
-    let url: Url = url.parse().map_err(err)?;
-    if !allow(&app, &url) {
-        return Err(format!("can't open {url} here"));
-    }
+    let preview = artifact.as_deref().map(|p| Artifact::new(p.as_ref())).transpose()?;
+    let local = preview.is_some();
+    let url = destination(&app, &url, preview.as_ref())?;
     let project = match project {
+        _ if local => String::new(),
         Some(p) => p,
         None => {
             let (url, folder) = (url.clone(), folder.unwrap_or_default());
@@ -382,17 +396,31 @@ pub async fn web_show(app: AppHandle, window: Window, id: String, url: String, p
     }
     let (nav, opener) = (app.clone(), app.clone());
     let from = id.clone();
-    let mut builder = WebviewBuilder::new(label(&id), WebviewUrl::External(url))
+    let initial = if local { "about:blank".parse().unwrap() } else { url.clone() };
+    let scope = preview.clone();
+    let mut builder = WebviewBuilder::new(label(&id), WebviewUrl::External(initial))
         .user_agent(USER_AGENT)
         .focused(false)
-        .on_navigation(move |u| allow(&nav, u))
+        .incognito(local)
+        .on_navigation(move |u| match &scope {
+            Some(a) => u.as_str() == "about:blank" || a.allows(u),
+            None => allow(&nav, u),
+        })
         // target=_blank and window.open: a new tab next to this one
         .on_new_window(move |u, _| {
-            let _ = opener.emit("web-open", (&from, u.to_string()));
+            if !local && allow(&opener, &u) {
+                let _ = opener.emit("web-open", (&from, u.to_string()));
+            }
             tauri::webview::NewWindowResponse::Deny
         })
-        .on_page_load(|wv, p| {
+        .on_page_load(move |wv, p| {
             let started = matches!(p.event(), tauri::webview::PageLoadEvent::Started);
+            if local {
+                if p.url().scheme() == "file" {
+                    emit_state(&wv, p.url(), None, Some(started));
+                }
+                return;
+            }
             #[cfg(target_os = "macos")]
             shared::on_load(&wv, p.url(), started);
             emit_state(&wv, p.url(), None, Some(started));
@@ -401,29 +429,42 @@ pub async fn web_show(app: AppHandle, window: Window, id: String, url: String, p
                 crate::logins::inject(&wv);
             }
         })
-        .on_document_title_changed(|wv, title| {
+        .on_document_title_changed(move |wv, title| {
             if let Ok(u) = wv.url() {
                 emit_state(&wv, &u, Some(title), None);
             }
-            find_icon(&wv); // single-page apps can swap it as they go
+            if !local {
+                find_icon(&wv); // single-page apps can swap it as they go
+            }
         });
     if let Some(store) = data_store(&project) {
         builder = builder.data_store_identifier(store);
     }
-    crate::logins::set_project(&id, &project);
+    if !local {
+        crate::logins::set_project(&id, &project);
+    }
     let wv = window.add_child(builder, pos, size).map_err(err)?;
+    if let Some(a) = preview {
+        if let Err(e) = a.load(&wv, url).await {
+            let _ = wv.close();
+            return Err(e);
+        }
+        app.state::<Views>().artifacts.lock().unwrap().insert(id.clone(), a);
+    }
     #[cfg(target_os = "macos")]
     {
         let views = app.clone();
         let _ = wv.with_webview(move |v| {
-            views.state::<Views>().0.lock().unwrap().insert(v.inner() as usize, id.clone());
+            views.state::<Views>().native.lock().unwrap().insert(v.inner() as usize, id.clone());
             watch::catch_failures(v.inner());
-            crate::logins::attach(views.clone(), id.clone(), v.inner());
+            if !local {
+                crate::logins::attach(views.clone(), id.clone(), v.inner());
+            }
             watch::start(views, id, v.inner());
         });
     }
     round(&wv, radius);
-    Ok(Some(project))
+    Ok((!local).then_some(project))
 }
 
 #[tauri::command]
@@ -462,7 +503,8 @@ pub fn zoom(app: &AppHandle, id: &str, dir: i32) {
 /// The tab was closed (or its workspace left this window): the page goes.
 #[tauri::command]
 pub async fn web_close(app: AppHandle, id: String) -> Res<()> {
-    app.state::<Views>().0.lock().unwrap().retain(|_, v| *v != id);
+    app.state::<Views>().native.lock().unwrap().retain(|_, v| *v != id);
+    app.state::<Views>().artifacts.lock().unwrap().remove(&id);
     ZOOMS.lock().unwrap().get_or_insert_default().remove(&id);
     crate::logins::forget_tab(&id);
     #[cfg(target_os = "macos")]
@@ -487,11 +529,15 @@ pub async fn web_hide_all(window: Window) {
 
 #[tauri::command]
 pub async fn web_navigate(app: AppHandle, id: String, url: String) -> Res<()> {
-    let url: Url = url.parse().map_err(err)?;
-    if !allow(&app, &url) {
-        return Err(format!("can't open {url} here"));
+    let preview = app.state::<Views>().artifacts.lock().unwrap().get(&id).cloned();
+    let url = destination(&app, &url, preview.as_ref())?;
+    let wv = get(&app, &id)?;
+    if preview.is_some() && wv.url().is_ok_and(|current| current == url) {
+        // The link may spell the same file differently. Keep the report's interactive state.
+        emit_state(&wv, &url, None, None);
+        return Ok(());
     }
-    get(&app, &id)?.navigate(url).map_err(err)
+    wv.navigate(url).map_err(err)
 }
 
 /// Back (-1) or forward (1) in the tab's history: the view's own, as Safari's buttons do, not the page's script.
@@ -540,7 +586,7 @@ pub fn focused(app: &AppHandle, window: &Window) -> Option<String> {
     unsafe {
         use objc2::{class, msg_send, runtime::AnyObject};
         let views = app.state::<Views>();
-        let views = views.0.lock().unwrap();
+        let views = views.native.lock().unwrap();
         let mut v: *mut AnyObject = msg_send![window.ns_window().ok()? as *mut AnyObject, firstResponder];
         // The responder may be a view inside the WKWebView: walk up to it
         while !v.is_null() {
@@ -693,7 +739,7 @@ mod shared {
     }
 }
 
-/// Settings' Sign out everywhere: the shared sites' cookies go from every store, and open tabs reload without them.
+/// Settings' Sign out everywhere: reload web pages without the shared cookies. Local reports never had them.
 #[tauri::command]
 pub async fn web_sign_out_shared(app: AppHandle) -> Res<()> {
     #[cfg(target_os = "macos")]
@@ -705,7 +751,9 @@ pub async fn web_sign_out_shared(app: AppHandle) -> Res<()> {
         app.run_on_main_thread(move || {
             shared::sign_out(move || {
                 for wv in tabs.webviews().into_values().filter(|w| w.label().starts_with(PREFIX)) {
-                    let _ = wv.reload();
+                    if !tabs.state::<Views>().artifacts.lock().unwrap().contains_key(wv.label().trim_start_matches(PREFIX)) {
+                        let _ = wv.reload();
+                    }
                 }
                 if let Some(tx) = tx.take() {
                     let _ = tx.send(());

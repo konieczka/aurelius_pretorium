@@ -6,6 +6,7 @@
   import Infra, { watchInfra } from "$lib/Infra.svelte";
   import Board from "$lib/Board.svelte";
   import QuickPick from "$lib/QuickPick.svelte";
+  import Toast from "$lib/Toast.svelte";
 
   app.workspace = import.meta.env.VITE_E2E_WORKSPACE ?? "";
   app.recent = [app.workspace];
@@ -19,6 +20,7 @@
   <main><Board /></main>
 </div>
 <QuickPick />
+<Toast />
 
 <style>
   .e2e {

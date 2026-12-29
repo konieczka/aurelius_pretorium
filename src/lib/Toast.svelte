@@ -2,26 +2,26 @@
   // A short note that something happened (a link copied), shown where it happened and gone on its own.
   // One instance, rendered by the app shell; a new toast replaces the one showing.
 
-  const shown = $state({ text: "", x: 0, y: 0, key: 0 });
+  const shown = $state({ text: "", x: 0, y: 0, key: 0, error: false });
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   /** Show `text` just above x, y (CSS px in the window) for a moment. */
-  export function toast(text: string, x: number, y: number) {
+  export function toast(text: string, x: number, y: number, kind: "success" | "error" = "success") {
     clearTimeout(timer);
-    Object.assign(shown, { text, x, y, key: shown.key + 1 });
+    Object.assign(shown, { text, x, y, key: shown.key + 1, error: kind === "error" });
     timer = setTimeout(() => (shown.text = ""), 1400);
   }
 </script>
 
 <script lang="ts">
-  import { Check } from "@lucide/svelte";
+  import { Check, CircleAlert } from "@lucide/svelte";
 </script>
 
 {#if shown.text}
   {#key shown.key}
     <!-- Kept inside the window: a click near an edge would push it off -->
     <div class="toast glass-float" role="status" style="left: clamp(80px, {shown.x}px, calc(100vw - 80px)); top: max(44px, {shown.y}px)">
-      <Check size={13} strokeWidth={2} />{shown.text}
+      {#if shown.error}<CircleAlert size={13} />{:else}<Check size={13} strokeWidth={2} />{/if}{shown.text}
     </div>
   {/key}
 {/if}

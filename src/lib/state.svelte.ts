@@ -2,12 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import * as L from "./layout";
 import { disposeTerm, queueInput } from "./Terminal.svelte";
-import { disposeEditor } from "./Editor.svelte";
+import { disposeEditor, revealLine } from "./Editor.svelte";
 import { disposeBrowser, focusAddress } from "./Browser.svelte";
-import { hasPreview, isDrawing } from "./media";
+import { hasPreview, isDrawing, mediaKind } from "./media";
+import { artifactUrl, linkViewer, type LocalLink } from "./localLinks";
+import { toast } from "./Toast.svelte";
 import { closeUsage } from "./usageView.svelte";
 import { closeSkills } from "./skillsView.svelte";
-import { closeForum } from "./forumView.svelte";
+import { closeForum, dock, showPanesBesideDock } from "./forumView.svelte";
 import { shells } from "./agents.svelte";
 
 /** Opening a tab brings the panes back from the Usage, Skills or Forum view. */
@@ -344,12 +346,12 @@ export function runInTerminal(cwd: string, command: string, spot?: L.Spot) {
 }
 
 // Files and diffs share a viewer: opening one replaces what the last one on screen shows (unless it has unsaved edits),
-// so clicking through the tree or Source Control doesn't pile up panes. A new viewer goes after `after`.
+// so clicking through the tree or Source Control doesn't pile up panes. A new viewer goes next to the source.
 const viewing = (t: L.Tab) => (t.kind === "file" && !!t.path && !app.dirty[t.id]) || t.kind === "diff";
-function view(t: L.Tab, after = app.focused) {
-  const on = onScreen();
+function view(t: L.Tab, beside?: string) {
+  const on = onScreen().filter((x) => x.id !== beside); // keep the document that linked here
   const v = on.find((x) => x.id === app.focused && viewing(x)) ?? on.findLast(viewing);
-  if (!v) return add(t, after);
+  if (!v) return add(t, beside);
   closeViews();
   L.replace(app.board, v.id, t);
   dispose(v);
@@ -365,18 +367,43 @@ export function openFile(path: string) {
   view({ id: L.uid(), kind: "file", path, preview: hasPreview(path) });
 }
 
-/** A file linked in tab `beside`'s output (a terminal), shown so the terminal stays in view: in the viewer, or a new
- * pane next to the terminal. `source`: show its text, not a preview (it was linked at a line). Returns its tab's id. */
-export function openFileBeside(path: string, beside: string, source = false): string {
-  const existing = app.board.items.find((t) => t.kind === "file" && t.path === path);
-  if (existing?.kind === "file") {
-    if (source && !isDrawing(path)) existing.preview = false;
-    activate(existing.id);
-    return existing.id;
+/** One click from a terminal or a local document. Recheck even paths that existed when the pointer first hit them. */
+export async function openLinkedFile(ev: MouseEvent, ref: LocalLink, bases: string[], from?: string) {
+  const board = app.board;
+  try {
+    const { path, binary } = await invoke<{ path: string; binary: boolean }>("linked_file", { bases, path: ref.path });
+    if (app.board !== board) return;
+    const beside = from && L.findTab(board, from) ? from : undefined;
+    const viewer = linkViewer(path, binary, ref.line);
+    if (viewer === "finder") {
+      await invoke("reveal_path", { path });
+      return;
+    }
+    if (from && dock.shell?.id === from && !dock.shell.idle) showPanesBesideDock();
+    if (viewer === "browser") {
+      const url = artifactUrl(path, ref.suffix);
+      const existing = board.items.find((t) => t.kind === "web" && t.artifact === path);
+      if (existing?.kind === "web") {
+        restoreTab(existing.id);
+        if (existing.url !== url) {
+          existing.url = url;
+          await invoke("web_navigate", { id: existing.id, url });
+        }
+      } else add({ id: L.uid(), kind: "web", url, artifact: path }, beside);
+    } else {
+      const line = mediaKind(path) || isDrawing(path) ? undefined : ref.line;
+      const preview = !line && hasPreview(path);
+      const existing = board.items.find((t) => t.kind === "file" && t.path === path);
+      const id = existing?.id ?? L.uid();
+      if (existing?.kind === "file") {
+        if (line || !app.dirty[id]) existing.preview = preview;
+        restoreTab(id);
+      } else view({ id, kind: "file", path, preview }, beside);
+      if (line) revealLine(id, line, ref.col);
+    }
+  } catch {
+    toast("Can’t open this file", ev.clientX, ev.clientY, "error");
   }
-  const t: L.Tab = { id: L.uid(), kind: "file", path, preview: !source || isDrawing(path) ? hasPreview(path) : false };
-  view(t, L.findTab(app.board, beside) ? beside : app.focused);
-  return t.id;
 }
 
 /** Diff: staged = index vs HEAD, else working tree vs index; with `ref`, that commit's change; with `base` = `ref`,

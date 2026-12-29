@@ -55,6 +55,10 @@ export function toggleStrategy() {
 /** Close the page standing in for the panes, the Forum or Strategy. */
 export function closeForum() {
   if (pageOpen()) closeDock(); // the side terminal closes with the page; beside the panes it stays
+  showPanesBesideDock();
+}
+/** A link in the side terminal brings back the panes while keeping its agent visible. */
+export function showPanesBesideDock() {
   forum.open = false;
   strategy.open = false;
 }

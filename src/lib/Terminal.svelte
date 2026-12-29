@@ -6,13 +6,15 @@
   import { WebglAddon } from "@xterm/addon-webgl";
   import { WebLinksAddon } from "@xterm/addon-web-links";
   import "@xterm/xterm/css/xterm.css";
-  import { app, copyText, droppedPaths, markDragTarget, openBrowserBeside, openFileBeside, takeDragTarget } from "./state.svelte";
+  import { app, copyText, droppedPaths, markDragTarget, openBrowserBeside, openLinkedFile, takeDragTarget } from "./state.svelte";
   import { toast } from "./Toast.svelte";
   import { cssHex, theme } from "./theme.svelte";
-  import { relaunchCommand } from "./agents.svelte";
-  import { revealLine } from "./Editor.svelte";
+  import { relaunchCommand, shells } from "./agents.svelte";
+  import { localLink, setThisHost } from "./localLinks";
   import { fileLinkProvider } from "./termLinks";
   import * as L from "./layout";
+
+  invoke<string>("host_name").then(setThisHost, () => {});
 
   // ANSI colours per mode, tuned for the Aurelius surfaces (the alternate palettes keep them: same lightness).
   // xterm takes hex only; background, text, cursor and selection are read from the palette's CSS (termTheme).
@@ -144,37 +146,24 @@
   });
   const isFileDrag = (ev: DragEvent) => !!ev.dataTransfer?.types.some((t) => t === "Files" || t === "text/x-path");
 
-  // Click copies the link; Cmd+click opens it in a browser tab in a new pane to the right. Dragging across one still selects.
-  // A link to a file (file://, or a path in the text: see termLinks.ts) opens it in a tab on click.
-  // A file:// link to something else (a folder) is a link like the rest.
-  function linkClicked(tabId: string, ev: MouseEvent, uri: string) {
-    if (/^file:\/\//i.test(uri)) fileOf(tabId, uri).then((file) => {
-        if (file) openFileBeside(file, tabId);
-        else if (!ev.metaKey) linkCopied(ev, uri);
-      });
-    else if (!ev.metaKey) linkCopied(ev, uri);
-    else if (/^https?:\/\//i.test(uri)) openBrowserBeside(uri, tabId); // OSC 8 links can be anything: web pages only
+  // An agent in a side terminal has a working directory of its own even though it has no tab on the board.
+  function linkBases(tabId: string, cwd: string) {
+    const t = L.findTab(app.board, tabId);
+    return [shells.all[tabId]?.cwd || (t?.kind === "term" && t.cwd) || cwd, app.workspace].filter(Boolean);
+  }
+
+  // OSC 8 labels can hide any URI. Only web URLs and verified local files open; anything else is copied.
+  function linkClicked(tabId: string, cwd: string, ev: MouseEvent, uri: string) {
+    if (/^https?:\/\//i.test(uri)) {
+      if (ev.metaKey) openBrowserBeside(uri, tabId);
+      else linkCopied(ev, uri);
+      return;
+    }
+    const ref = localLink(uri);
+    if (ref) openLinkedFile(ev, ref, linkBases(tabId, cwd), tabId);
+    else if (!ev.metaKey) linkCopied(ev, uri); // mailto:, vscode://…
   }
   const linkCopied = (ev: MouseEvent, uri: string) => copyText(uri).then((ok) => ok && toast("Link copied", ev.clientX, ev.clientY));
-
-  /** The files `paths` in tab `tabId`'s output name: relative ones are in its shell's folder, or else the workspace's. */
-  function filesIn(tabId: string, paths: string[]) {
-    const t = L.findTab(app.board, tabId);
-    const bases = [t?.kind === "term" ? t.cwd : "", app.workspace].filter(Boolean);
-    return invoke<(string | null)[]>("existing_files", { bases, paths });
-  }
-
-  /** A file:// link's file, if it is one here (not a folder, nor missing). Its host is ignored: `ls --hyperlink` names
-   * this Mac, which the page doesn't know. */
-  async function fileOf(tabId: string, uri: string) {
-    let path: string;
-    try {
-      path = decodeURIComponent(new URL(uri).pathname);
-    } catch {
-      return null; // not a URL, or a broken %-escape
-    }
-    return (await filesIn(tabId, [path]).catch(() => [null]))[0];
-  }
 
   function create(tabId: string, cwd: string, container: HTMLElement): Entry {
     const host = document.createElement("div");
@@ -189,16 +178,17 @@
       allowProposedApi: true,
       macOptionIsMeta: true,
       // OSC 8 hyperlinks (ls --hyperlink, gh, agents); plain-text URLs go through WebLinksAddon below.
-      linkHandler: { activate: (ev, uri) => linkClicked(tabId, ev, uri) },
+      linkHandler: { allowNonHttpProtocols: true, activate: (ev, uri) => linkClicked(tabId, cwd, ev, uri) },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon((ev, uri) => linkClicked(tabId, ev, uri)));
+    term.loadAddon(new WebLinksAddon((ev, uri) => linkClicked(tabId, cwd, ev, uri)));
     term.registerLinkProvider(
-      fileLinkProvider(term, (paths) => filesIn(tabId, paths), (_ev, file, ref) => {
-        const id = openFileBeside(file, tabId, !!ref.line);
-        if (ref.line) revealLine(id, ref.line, ref.col);
-      }),
+      fileLinkProvider(
+        term,
+        (paths) => invoke("existing_files", { bases: linkBases(tabId, cwd), paths }),
+        (ev, file, ref) => openLinkedFile(ev, { ...ref, path: file }, [], tabId),
+      ),
     );
     term.open(host);
     try {
